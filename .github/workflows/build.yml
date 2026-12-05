@@ -1,0 +1,88 @@
+
+name: Build
+
+on:
+  push:
+    branches:
+      - master
+      - main
+    paths-ignore:
+      - '*.md'
+  workflow_dispatch:
+
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          path: src
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Build Plugins
+        working-directory: src
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon make makePluginsJson
+
+      - name: Collect Build Files
+        run: |
+          mkdir -p output
+
+          find src -type f -name "*.cs3" -exec cp {} output/ \;
+
+          cp src/build/plugins.json output/
+
+          echo "Generated files:"
+          ls -lah output/
+
+          if ! find output -maxdepth 1 -type f -name "*.cs3" | grep -q .; then
+            echo "ERROR: No .cs3 files found"
+            exit 1
+          fi
+
+          if [ ! -f output/plugins.json ]; then
+            echo "ERROR: plugins.json not found"
+            exit 1
+          fi
+
+      - name: Publish Builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd output
+
+          git init
+          git checkout --orphan builds
+
+          git config user.email "actions@github.com"
+          git config user.name "GitHub Actions"
+
+          git add .
+          git commit -m "Build $GITHUB_SHA"
+
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)
+
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $AUTH" \
+            push --force origin HEAD:builds

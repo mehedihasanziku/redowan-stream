@@ -1,0 +1,89 @@
+name: Cleanup Repository Commit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 0 1 * *'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          ref: master
+
+      - name: Reset Git history for all branches
+        run: |
+          for branch in master builds; do
+            echo "========================================"
+            echo "Cleaning branch: $branch"
+            echo "========================================"
+
+            git fetch origin "$branch"
+
+            git checkout --detach FETCH_HEAD
+
+            git checkout --orphan "cleanup-$branch-${GITHUB_RUN_ID}"
+
+            git add -A
+
+            git -c user.name="github-actions[bot]" \
+                -c user.email="actions@github.com" \
+                commit -m "Purged old Git history"
+
+            git push --force origin "HEAD:$branch"
+
+            echo "Successfully cleaned $branch"
+          done
+
+      - name: Verify repository history
+        run: |
+          echo "Current commit count:"
+          git rev-list --count HEAD
+
+          echo "Working directory size:"
+          du -sh .
+
+          echo "Git directory size:"
+          du -sh .git
+
+      - name: Diagnose repository size
+        run: |
+          echo "Branches:"
+          git ls-remote --heads origin
+
+          echo "Tags:"
+          git ls-remote --tags origin
+
+          echo "Largest current files:"
+          find . -type f -not -path './.git/*' -printf '%s %p\n' |
+            sort -nr | head -20
+
+      - name: Verify repository size
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPO" \
+            --jq '"Default branch: \(.default_branch)\nRepository size: \(.size) KB"'
+
+          echo "Branches:"
+          gh api "repos/$REPO/branches" --jq '.[].name'
+
+      - name: Inspect all refs and packed objects
+        run: |
+          git fetch --all --tags --prune
+
+          echo "Refs:"
+          git for-each-ref --format='%(refname)' | head -50
+
+          echo "Git object statistics:"
+          git count-objects -vH

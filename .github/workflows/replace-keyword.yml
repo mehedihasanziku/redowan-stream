@@ -1,0 +1,29 @@
+name: Replace Repo Keyword
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  replace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Replace com.redowan -> com.redowanMod
+        uses: jacobtomlinson/gha-find-replace@v3
+        with:
+          find: "com.redowan"
+          replace: "com.redowanNewziku"
+          regex: false
+          exclude: ".github/**"
+
+      - name: Commit & Push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email ""
+          git add -A
+          git diff --cached --quiet && echo "No changes" && exit 0
+          git commit -m "chore: replace repo keyword"
+          git push
