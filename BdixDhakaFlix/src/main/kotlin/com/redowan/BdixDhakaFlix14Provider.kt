@@ -135,6 +135,9 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse = coroutineScope {
+    
+        val pageSize = 20
+    
         val categoryUrl = "$mainUrl/$serverName/${request.data}"
         val doc = app.get(categoryUrl).document
         val rows = doc.select("tbody > tr:gt(1)").toList()
@@ -152,6 +155,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     
         val allPosts = if (request.data.contains("Hindi Dubbed", ignoreCase = true)) {
+    
             val yearHrefs = yearFolderRows.mapNotNull {
                 it.selectFirst("td.fb-n > a")?.attr("href")
             }.toSet()
@@ -161,6 +165,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 href !in yearHrefs
             }
     
+            // Fetch all year-folder listings.
             val yearPosts = yearFolderRows.map { row ->
                 async {
                     val a = row.selectFirst("td.fb-n > a")
@@ -184,11 +189,12 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }.awaitAll().flatten()
     
             directPosts + yearPosts
+    
         } else {
             rows
         }
     
-        // Sort all movies by last modified date, newest first.
+        // Sort by last modified date, newest first.
         val sortedPosts = allPosts.sortedByDescending { row ->
             row.selectFirst("td.fb-d")
                 ?.text()
@@ -196,7 +202,12 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 .orEmpty()
         }
     
-        val home = sortedPosts.map { post ->
+        // Get only the requested 20 movies.
+        val startIndex = (page.coerceAtLeast(1) - 1) * pageSize
+        val pagePosts = sortedPosts.drop(startIndex).take(pageSize)
+    
+        // Process only the current page.
+        val home = pagePosts.map { post ->
             async {
                 getPostResult(post)
             }
