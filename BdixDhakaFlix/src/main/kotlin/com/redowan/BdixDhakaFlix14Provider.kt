@@ -154,7 +154,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 ?.toIntOrNull() ?: 0
         }
     
-        val allPosts = if (request.data.contains("Hindi Dubbed", ignoreCase = true)) {
+        val allPosts = run {
     
             val yearHrefs = yearFolderRows.mapNotNull {
                 it.selectFirst("td.fb-n > a")?.attr("href")
@@ -190,8 +190,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     
             directPosts + yearPosts
     
-        } else {
-            rows
         }
     
         // Sort by last modified date, newest first.
