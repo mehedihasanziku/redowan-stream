@@ -202,15 +202,9 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 .orEmpty()
         }
     
-        // Get only the requested 20 movies.
-        val isHindiDubbed = request.name.equals("Hindi Dubbed", ignoreCase = true)
-        
-        val pagePosts = if (isHindiDubbed) {
-            val startIndex = (page.coerceAtLeast(1) - 1) * pageSize
-            sortedPosts.drop(startIndex).take(pageSize)
-        } else {
-            sortedPosts
-        }
+        // Select only the requested page.
+        val startIndex = (page.coerceAtLeast(1) - 1) * pageSize
+        val pagePosts = sortedPosts.drop(startIndex).take(pageSize)
     
         // Process only the current page.
         val home = pagePosts.map { post ->
@@ -219,7 +213,12 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }
         }.awaitAll().filterNotNull()
     
-        newHomePageResponse(request.name, home, false)
+        // Tell Cloudstream whether another page may exist.
+        newHomePageResponse(
+            request.name,
+            home,
+            pagePosts.size == pageSize
+        )
     }
 
 
