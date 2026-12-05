@@ -3,9 +3,9 @@ name: Build
 
 on:
   push:
-    branches:
-      - master
-      - main
+    # branches:
+    #   - master
+    #   - main
     paths-ignore:
       - '*.md'
   workflow_dispatch:
