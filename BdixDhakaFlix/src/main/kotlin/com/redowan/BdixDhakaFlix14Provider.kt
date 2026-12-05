@@ -147,8 +147,13 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             val name = row.selectFirst("td.fb-n > a")?.text()?.trim() ?: ""
             val isFolder = row.selectFirst("td.fb-i > img")
                 ?.attr("alt") == "folder"
-    
+        
             isFolder && name.matches(Regex("""^\(?\d{4}\)?$"""))
+        }.sortedByDescending { row ->
+            row.selectFirst("td.fb-n > a")
+                ?.text()
+                ?.filter { it.isDigit() }
+                ?.toIntOrNull() ?: 0
         }
     
         // Expand year folders only for Hindi Dubbed
