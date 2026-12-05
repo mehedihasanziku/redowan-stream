@@ -7,9 +7,9 @@ import android.content.Context
 @CloudstreamPlugin
 class BdixDhakaFlixPlugin: Plugin() {
     override fun load(context: Context) {
+        // registerMainAPI(BdixDhakaFlix7Provider())
+        // registerMainAPI(BdixDhakaFlix9Provider())
         registerMainAPI(BdixDhakaFlix14Provider())
-        registerMainAPI(BdixDhakaFlix7Provider())
-        registerMainAPI(BdixDhakaFlix9Provider())
         registerMainAPI(BdixDhakaFlix12Provider())
     }
 }
