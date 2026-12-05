@@ -74,7 +74,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         "English Movies (1080p)/($year) 1080p/" to "English Movies",
         "Hindi Movies/($year)/" to "Hindi Movies",
         "IMDb Top-250 Movies/" to "IMDb Top-250 Movies",
-        "SOUTH INDIAN MOVIES/Hindi Dubbed/($year)/" to "Hindi Dubbed",
+        "SOUTH INDIAN MOVIES/Hindi Dubbed/" to "Hindi Dubbed",
         "SOUTH INDIAN MOVIES/South Movies/$year/" to "South Movies",
         "/KOREAN TV %26 WEB Series/" to "Korean TV & WEB Series"
     )
