@@ -203,8 +203,14 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     
         // Get only the requested 20 movies.
-        val startIndex = (page.coerceAtLeast(1) - 1) * pageSize
-        val pagePosts = sortedPosts.drop(startIndex).take(pageSize)
+        val isHindiDubbed = request.name.equals("Hindi Dubbed", ignoreCase = true)
+        
+        val pagePosts = if (isHindiDubbed) {
+            val startIndex = (page.coerceAtLeast(1) - 1) * pageSize
+            sortedPosts.drop(startIndex).take(pageSize)
+        } else {
+            sortedPosts
+        }
     
         // Process only the current page.
         val home = pagePosts.map { post ->
