@@ -135,19 +135,14 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse = coroutineScope {
-    
         val categoryUrl = "$mainUrl/$serverName/${request.data}"
         val doc = app.get(categoryUrl).document
-    
-        // Get all directory rows
         val rows = doc.select("tbody > tr:gt(1)").toList()
     
-        // Find year folders: (2010), (2025), (2026), etc.
         val yearFolderRows = rows.filter { row ->
             val name = row.selectFirst("td.fb-n > a")?.text()?.trim() ?: ""
-            val isFolder = row.selectFirst("td.fb-i > img")
-                ?.attr("alt") == "folder"
-        
+            val isFolder = row.selectFirst("td.fb-i > img")?.attr("alt") == "folder"
+    
             isFolder && name.matches(Regex("""^\(?\d{4}\)?$"""))
         }.sortedByDescending { row ->
             row.selectFirst("td.fb-n > a")
@@ -156,21 +151,16 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 ?.toIntOrNull() ?: 0
         }
     
-        // Expand year folders only for Hindi Dubbed
-        val allPosts = if (
-            request.data.contains("Hindi Dubbed", ignoreCase = true)
-        ) {
+        val allPosts = if (request.data.contains("Hindi Dubbed", ignoreCase = true)) {
             val yearHrefs = yearFolderRows.mapNotNull {
                 it.selectFirst("td.fb-n > a")?.attr("href")
             }.toSet()
     
-            // Keep any direct entries in the parent directory
             val directPosts = rows.filter {
                 val href = it.selectFirst("td.fb-n > a")?.attr("href")
                 href !in yearHrefs
             }
     
-            // Open every year folder and collect its contents
             val yearPosts = yearFolderRows.map { row ->
                 async {
                     val a = row.selectFirst("td.fb-n > a")
@@ -194,14 +184,22 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }.awaitAll().flatten()
     
             directPosts + yearPosts
-    
         } else {
             rows
         }
     
-        // Convert all collected movie folders into Cloudstream entries
-        val home = allPosts.map { post ->
-            async { getPostResult(post) }
+        // Sort all movies by last modified date, newest first.
+        val sortedPosts = allPosts.sortedByDescending { row ->
+            row.selectFirst("td.fb-d")
+                ?.text()
+                ?.trim()
+                .orEmpty()
+        }
+    
+        val home = sortedPosts.map { post ->
+            async {
+                getPostResult(post)
+            }
         }.awaitAll().filterNotNull()
     
         newHomePageResponse(request.name, home, false)
