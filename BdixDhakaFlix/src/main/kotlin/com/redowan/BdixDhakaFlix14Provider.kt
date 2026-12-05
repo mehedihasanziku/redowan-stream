@@ -130,16 +130,78 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     }
 
+
     override suspend fun getMainPage(
-        page: Int, request: MainPageRequest
+        page: Int,
+        request: MainPageRequest
     ): HomePageResponse = coroutineScope {
-        val doc = app.get("$mainUrl/$serverName/${request.data}").document
-        val homeResponse = doc.select("tbody > tr:gt(1):lt(12)")
-        val home = homeResponse.map { post ->
+    
+        val categoryUrl = "$mainUrl/$serverName/${request.data}"
+        val doc = app.get(categoryUrl).document
+    
+        // Get all directory rows
+        val rows = doc.select("tbody > tr:gt(1)").toList()
+    
+        // Find year folders: (2010), (2025), (2026), etc.
+        val yearFolderRows = rows.filter { row ->
+            val name = row.selectFirst("td.fb-n > a")?.text()?.trim() ?: ""
+            val isFolder = row.selectFirst("td.fb-i > img")
+                ?.attr("alt") == "folder"
+    
+            isFolder && name.matches(Regex("""^\(?\d{4}\)?$"""))
+        }
+    
+        // Expand year folders only for Hindi Dubbed
+        val allPosts = if (
+            request.data.contains("Hindi Dubbed", ignoreCase = true)
+        ) {
+            val yearHrefs = yearFolderRows.mapNotNull {
+                it.selectFirst("td.fb-n > a")?.attr("href")
+            }.toSet()
+    
+            // Keep any direct entries in the parent directory
+            val directPosts = rows.filter {
+                val href = it.selectFirst("td.fb-n > a")?.attr("href")
+                href !in yearHrefs
+            }
+    
+            // Open every year folder and collect its contents
+            val yearPosts = yearFolderRows.map { row ->
+                async {
+                    val a = row.selectFirst("td.fb-n > a")
+                        ?: return@async emptyList<Element>()
+    
+                    val href = a.attr("href")
+                    val yearUrl = if (href.startsWith("http")) {
+                        href
+                    } else {
+                        mainUrl + href
+                    }
+    
+                    try {
+                        app.get(yearUrl).document
+                            .select("tbody > tr:gt(1)")
+                            .toList()
+                    } catch (e: Exception) {
+                        emptyList()
+                    }
+                }
+            }.awaitAll().flatten()
+    
+            directPosts + yearPosts
+    
+        } else {
+            rows
+        }
+    
+        // Convert all collected movie folders into Cloudstream entries
+        val home = allPosts.map { post ->
             async { getPostResult(post) }
         }.awaitAll().filterNotNull()
+    
         newHomePageResponse(request.name, home, false)
     }
+
 
     private suspend fun getPostResult(post: Element): SearchResponse? = coroutineScope {
         val folderHtml = post.selectFirst("td.fb-n > a") ?: return@coroutineScope null
