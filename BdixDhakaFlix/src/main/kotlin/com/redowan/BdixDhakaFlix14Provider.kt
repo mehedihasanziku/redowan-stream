@@ -257,39 +257,52 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private suspend fun getPostResult(
         item: SourcedRow
     ): SearchResponse? = coroutineScope {
-
+    
         val originalName = rowName(item.row)
         val href = rowHref(item.row)
-
+    
         if (originalName.isBlank() || href.isBlank()) {
             return@coroutineScope null
         }
-
+    
         val url = resolve(item.origin, href)
-
-        // Direct video files use their own filename as the title.
+    
         val name = if (isVideo(url)) {
             originalName.substringBeforeLast(".")
         } else {
             originalName
         }
-
+    
         val isTv = isTvSeries(url)
-
+    
+        // Direct video entries don't need homepage metadata requests.
+        if (isVideo(url)) {
+            return@coroutineScope newAnimeSearchResponse(
+                name,
+                url,
+                TvType.Movie
+            ) {
+                addDubStatus(
+                    dubExist = "Dual" in name,
+                    subExist = "ESub" in name
+                )
+            }
+        }
+    
         val metaTask = async {
             getExternalMetadata(name, isTv)
         }
-
+    
         val posterTask = async {
-            if (isVideo(url)) null else getLocalPoster(url)
+            getLocalPoster(url)
         }
-
+    
         val meta = metaTask.await()
-
+    
         val poster = meta?.posterPath?.let {
             "https://image.tmdb.org/t/p/w500$it"
         } ?: posterTask.await()
-
+    
         newAnimeSearchResponse(
             name,
             url,
@@ -297,7 +310,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         ) {
             this.posterUrl = poster
             this.score = Score.from10(meta?.voteAverage)
-
+    
             addDubStatus(
                 dubExist = "Dual" in name,
                 subExist = "ESub" in name
