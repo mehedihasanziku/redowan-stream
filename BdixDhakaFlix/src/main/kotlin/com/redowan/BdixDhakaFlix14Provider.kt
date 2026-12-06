@@ -143,38 +143,33 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         emptyList()
     }
 
-    // Expand collection folders containing multiple video files.
-    // Normal movie folders remain unchanged.
     private suspend fun expandCollectionFolders(
         items: List<SourcedRow>
     ): List<SourcedRow> = coroutineScope {
-
+    
         items.map { item ->
             async {
-                if (!isFolder(item.row)) {
+                val folderName = rowName(item.row)
+    
+                // Don't inspect ordinary movie folders.
+                if (!isFolder(item.row) ||
+                    !folderName.contains("collection", true)
+                ) {
                     return@async listOf(item)
                 }
-
+    
                 val href = rowHref(item.row)
-
                 if (href.isBlank()) {
                     return@async listOf(item)
                 }
-
-                val folderUrl = resolve(item.origin, href)
-                val contents = getRows(folderUrl)
-
+    
+                val contents = getRows(resolve(item.origin, href))
+    
                 val videos = contents.filter {
                     !isFolder(it.row) && isVideo(rowHref(it.row))
                 }
-
-                // Multiple videos indicate a collection folder.
-                // One or zero videos indicate a normal folder.
-                if (videos.size > 1) {
-                    videos
-                } else {
-                    listOf(item)
-                }
+    
+                if (videos.size > 1) videos else listOf(item)
             }
         }.awaitAll().flatten()
     }
