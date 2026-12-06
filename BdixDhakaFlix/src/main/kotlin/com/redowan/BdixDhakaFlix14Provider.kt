@@ -22,6 +22,7 @@ import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.newMovieLoadResponse
 import com.lagradost.cloudstream3.newTvSeriesLoadResponse
 import com.lagradost.cloudstream3.utils.AppUtils
+import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
@@ -347,7 +348,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private suspend fun buildHomeItem(group: List<Entry>): SearchResponse? = coroutineScope {
         val first = group.firstOrNull() ?: return@coroutineScope null
         val isTv = containsAnyLoop(first.url, tvSeriesKeyword)
-        val url = if (group.size == 1) first.url else AppUtils.toJson(group.map { it.url })
+        val url = if (group.size == 1) first.url else group.map { it.url }.toJson()
         val title = if (isTv) first.name else displayTitle(first.name)
 
         val metaDeferred = async { getExternalMetadata(first.name, isTv) }
@@ -518,7 +519,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
             // Fallback for a single folder that yields no labelled source: first file on the page.
             val linkData = if (sources.isNotEmpty()) {
-                AppUtils.toJson(sources)
+                sources.toJson()
             } else {
                 tableHtml.select("td.fb-n > a[href~=(?i)\\.(mkv|mp4)]")
                     .firstOrNull()
