@@ -24,6 +24,7 @@ import com.lagradost.cloudstream3.newTvSeriesLoadResponse
 import com.lagradost.cloudstream3.utils.AppUtils
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -57,6 +58,15 @@ data class TmdbCast(
 
 /** A row paired with the origin (scheme://host) of the server it was scraped from. */
 private data class SourcedRow(val row: Element, val origin: String)
+
+/** A folder entry from the homepage listing. */
+private data class Entry(val name: String, val url: String, val date: String)
+
+/** One playable file of a movie, e.g. label "720p". Stored as JSON in the link data. */
+data class MovieSource(val label: String, val quality: Int, val url: String)
+
+private val resolutionRegex = Regex("""(?i)\b(2160|1080|720|576|480)p\b""")
+private val yearParenRegex = Regex("""\(((?:19|20)\d{2})\)""")
 
 open class BdixDhakaFlix14Provider : MainAPI() {
     // Default server (used by loadLinks / generic paths).
@@ -180,6 +190,62 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         return false
     }
 
+    /**
+     * Movie key for homepage merging: same title and year, ignoring
+     * resolution, [tags], and punctuation. "Steps (2026) 720p NF [Dual Audio]"
+     * and "Steps (2026) 1080p NF [Dual Audio]" both give "steps|2026".
+     */
+    private fun groupKey(name: String): String {
+        val base = name.replace(Regex("""\[.*?]"""), " ")
+        val yearMatch = yearParenRegex.find(base)
+        val title = (if (yearMatch != null) base.substring(0, yearMatch.range.first) else base)
+            .replace(resolutionRegex, " ")
+            .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+            .trim()
+            .lowercase()
+        return "$title|${yearMatch?.groupValues?.get(1).orEmpty()}"
+    }
+
+    /** Clean display title for a movie on the homepage: "Steps (2026)". */
+    private fun displayTitle(name: String): String {
+        val m = yearParenRegex.find(name)
+        return if (m != null) {
+            name.substring(0, m.range.last + 1).trim()
+        } else {
+            name.replace(resolutionRegex, "").replace(Regex("""\s{2,}"""), " ").trim()
+        }
+    }
+
+    private fun qualityValue(label: String): Int = when {
+        label.startsWith("1080") -> Qualities.P1080.value
+        label.startsWith("720")  -> Qualities.P720.value
+        label.startsWith("480")  -> Qualities.P480.value
+        else                     -> Qualities.Unknown.value
+    }
+
+    /** A url is either a plain folder URL or a JSON list of folder URLs (merged movie). */
+    private fun parseSourceUrls(url: String): List<String> {
+        if (!url.trimStart().startsWith("[")) return listOf(url)
+        val list = runCatching { AppUtils.parseJson<List<String>>(url) }.getOrNull()
+        return if (list.isNullOrEmpty()) listOf(url) else list
+    }
+
+    /** Find the playable file in one movie folder and label it by its resolution. */
+    private suspend fun movieSourceFrom(folderUrl: String): MovieSource? {
+        val fileHref = (try {
+            app.get(folderUrl, cacheTime = 60).document
+                .select("tbody > tr:gt(1) > td.fb-n > a[href~=(?i)\\.(mkv|mp4)]")
+                .firstOrNull()?.attr("href")
+        } catch (_: Exception) {
+            null
+        }) ?: return null
+
+        val folderName = nameFromUrl(folderUrl)
+        val label = resolutionRegex.find(folderName)?.groupValues?.get(1)?.let { "${it}p" }
+            ?: "Source"
+        return MovieSource(label, qualityValue(label), resolve(originOf(folderUrl), fileHref))
+    }
+
     // --- Main page ---------------------------------------------------------
 
     override suspend fun getMainPage(
@@ -232,8 +298,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             async {
                 val a = sr.row.selectFirst("td.fb-n > a")
                     ?: return@async emptyList<SourcedRow>()
-                val href = a.attr("href")
-                val yearUrl = resolve(sr.origin, href)
+                val yearUrl = resolve(sr.origin, a.attr("href"))
                 try {
                     app.get(yearUrl).document
                         .select("tbody > tr:gt(1)")
@@ -244,49 +309,65 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }
         }.awaitAll().flatten()
 
-        val allPosts = (directPosts + yearPosts)
-            .distinctBy { it.row.selectFirst("td.fb-n > a")?.attr("href") }
+        // Rows -> entries, deduplicated and sorted newest first.
+        val allEntries: List<Entry> = (directPosts + yearPosts)
+            .mapNotNull { sr ->
+                val a = sr.row.selectFirst("td.fb-n > a") ?: return@mapNotNull null
+                val name = a.text().trim()
+                if (name.isBlank()) return@mapNotNull null
+                Entry(
+                    name = name,
+                    url = resolve(sr.origin, a.attr("href")),
+                    date = sr.row.selectFirst("td.fb-d")?.text()?.trim().orEmpty()
+                )
+            }
+            .distinctBy { it.url }
+            .sortedByDescending { it.date }
 
-        val sortedPosts = allPosts.sortedByDescending { sr ->
-            sr.row.selectFirst("td.fb-d")?.text()?.trim().orEmpty()
-        }
+        // Group movies with the same title and year. TV entries stay one per folder.
+        // groupBy keeps first-seen order, so the newest entry leads each group.
+        val groups: List<List<Entry>> = allEntries.groupBy { e ->
+            if (containsAnyLoop(e.url, tvSeriesKeyword)) e.url else groupKey(e.name)
+        }.values.toList()
 
         val startIndex = (page.coerceAtLeast(1) - 1) * pageSize
-        val pagePosts = sortedPosts.drop(startIndex).take(pageSize)
+        val pageGroups = groups.drop(startIndex).take(pageSize)
 
-        val home = pagePosts.map { sr ->
-            async { getPostResult(sr) }
+        val home = pageGroups.map { group ->
+            async { buildHomeItem(group) }
         }.awaitAll().filterNotNull()
 
-        newHomePageResponse(request.name, home, pagePosts.size == pageSize)
+        newHomePageResponse(request.name, home, pageGroups.size == pageSize)
     }
 
-    private suspend fun getPostResult(sr: SourcedRow): SearchResponse? = coroutineScope {
-        val folderHtml = sr.row.selectFirst("td.fb-n > a") ?: return@coroutineScope null
-        val name = folderHtml.text()
-        if (name.isBlank()) return@coroutineScope null
-        val url = resolve(sr.origin, folderHtml.attr("href"))
-        val isTv = containsAnyLoop(url, tvSeriesKeyword)
+    /**
+     * One homepage card per group. A merged movie's url is a JSON list of
+     * folder URLs, which load() expands into one link per quality.
+     */
+    private suspend fun buildHomeItem(group: List<Entry>): SearchResponse? = coroutineScope {
+        val first = group.firstOrNull() ?: return@coroutineScope null
+        val isTv = containsAnyLoop(first.url, tvSeriesKeyword)
+        val url = if (group.size == 1) first.url else AppUtils.toJson(group.map { it.url })
+        val title = if (isTv) first.name else displayTitle(first.name)
 
-        val metaDeferred = async { getExternalMetadata(name, isTv) }
-        val localPosterDeferred = async { getLocalPoster(url) }
+        val metaDeferred = async { getExternalMetadata(first.name, isTv) }
+        val posterDeferred = async { getLocalPoster(first.url) }
 
         val meta = metaDeferred.await()
         val tmdbPoster = meta?.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
-        val localPoster = localPosterDeferred.await()
-        val finalPoster = tmdbPoster ?: localPoster
+        val finalPoster = tmdbPoster ?: posterDeferred.await()
 
-        newAnimeSearchResponse(name, url, if (isTv) TvType.TvSeries else TvType.Movie) {
+        newAnimeSearchResponse(title, url, if (isTv) TvType.TvSeries else TvType.Movie) {
             this.posterUrl = finalPoster
             this.score = Score.from10(meta?.voteAverage)
             addDubStatus(
-                dubExist = "Dual" in name,
-                subExist = "ESub" in name
+                dubExist = "Dual" in first.name,
+                subExist = "ESub" in first.name
             )
         }
     }
 
-    // --- Search ------------------------------------------------------------
+    // --- Search (unchanged: one result per folder) ------------------------
 
     override suspend fun search(query: String): List<SearchResponse> = coroutineScope {
         // Search both servers so merged categories surface results from both.
@@ -351,11 +432,13 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     // --- Load --------------------------------------------------------------
 
     override suspend fun load(url: String): LoadResponse = coroutineScope {
-        val rawName = nameFromUrl(url)
-        val isTv = containsAnyLoop(url, tvSeriesKeyword)
-        val origin = originOf(url)
+        val sourceUrls = parseSourceUrls(url)
+        val primary = sourceUrls.first()
+        val rawName = nameFromUrl(primary)
+        val isTv = containsAnyLoop(primary, tvSeriesKeyword)
+        val origin = originOf(primary)
 
-        val docDeferred = async { app.get(url).document }
+        val docDeferred = async { app.get(primary).document }
         val metaDeferred = async { getExternalMetadata(rawName, isTv, fullDetails = true) }
 
         val doc = docDeferred.await()
@@ -414,7 +497,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 extractedSeasons.forEach { episodesData.addAll(it) }
             }
 
-            newTvSeriesLoadResponse(rawName, url, TvType.TvSeries, episodesData) {
+            newTvSeriesLoadResponse(rawName, primary, TvType.TvSeries, episodesData) {
                 this.posterUrl = finalPoster
                 this.backgroundPosterUrl = tmdbBackdrop
                 this.plot = meta?.overview
@@ -427,13 +510,26 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 })
             }
         } else {
-            val fileLink = tableHtml
-                .select("td.fb-n > a[href~=(?i)\\.(mkv|mp4)]")
-                .firstOrNull()
-                ?.attr("href")
-                ?.let { resolve(origin, it) }
+            // One playable file per folder, looked up in parallel.
+            val sources = sourceUrls
+                .map { folderUrl -> async { movieSourceFrom(folderUrl) } }
+                .awaitAll()
+                .filterNotNull()
 
-            newMovieLoadResponse(rawName, url, TvType.Movie, fileLink ?: url) {
+            // Fallback for a single folder that yields no labelled source: first file on the page.
+            val linkData = if (sources.isNotEmpty()) {
+                AppUtils.toJson(sources)
+            } else {
+                tableHtml.select("td.fb-n > a[href~=(?i)\\.(mkv|mp4)]")
+                    .firstOrNull()
+                    ?.attr("href")
+                    ?.let { resolve(origin, it) }
+                    ?: primary
+            }
+
+            val movieTitle = displayTitle(rawName)
+
+            newMovieLoadResponse(movieTitle, url, TvType.Movie, linkData) {
                 this.posterUrl = finalPoster
                 this.backgroundPosterUrl = tmdbBackdrop
                 this.plot = meta?.overview
@@ -477,9 +573,31 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        callback.invoke(
+        // Movies: JSON list of MovieSource, one link per quality (highest first).
+        val sources = if (data.trimStart().startsWith("[")) {
+            runCatching { AppUtils.parseJson<List<MovieSource>>(data) }.getOrNull()
+        } else null
+
+        if (!sources.isNullOrEmpty()) {
+            sources.sortedByDescending { it.quality }.forEach { src ->
+                callback(
+                    newExtractorLink(
+                        this.name,
+                        "${this.name} ${src.label}",
+                        url = src.url,
+                        type = ExtractorLinkType.VIDEO
+                    ) {
+                        this.quality = src.quality
+                    }
+                )
+            }
+            return true
+        }
+
+        // TV episodes and single-file fallbacks: a direct file URL.
+        callback(
             newExtractorLink(
-                data,
+                this.name,
                 this.name,
                 url = data,
                 type = ExtractorLinkType.VIDEO
