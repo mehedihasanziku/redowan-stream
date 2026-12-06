@@ -139,37 +139,45 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         app.get(url).document
             .select("tbody > tr:gt(1)")
             .map { SourcedRow(it, origin) }
+
     } catch (_: Exception) {
         emptyList()
     }
 
+    // Expand only folders explicitly identified as collections.
+    // Normal movie folders are not inspected.
     private suspend fun expandCollectionFolders(
         items: List<SourcedRow>
     ): List<SourcedRow> = coroutineScope {
-    
+
         items.map { item ->
             async {
                 val folderName = rowName(item.row)
-    
-                // Don't inspect ordinary movie folders.
-                if (!isFolder(item.row) ||
-                    !folderName.contains("collection", true)
+
+                if (
+                    !isFolder(item.row) ||
+                    !folderName.contains("collection", ignoreCase = true)
                 ) {
                     return@async listOf(item)
                 }
-    
+
                 val href = rowHref(item.row)
+
                 if (href.isBlank()) {
                     return@async listOf(item)
                 }
-    
+
                 val contents = getRows(resolve(item.origin, href))
-    
+
                 val videos = contents.filter {
                     !isFolder(it.row) && isVideo(rowHref(it.row))
                 }
-    
-                if (videos.size > 1) videos else listOf(item)
+
+                if (videos.size > 1) {
+                    videos
+                } else {
+                    listOf(item)
+                }
             }
         }.awaitAll().flatten()
     }
@@ -236,9 +244,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val origin = originOf(url)
 
         val images = app.get(url, cacheTime = 60).document
-            .select(
-                """td.fb-n > a[href~=(?i)\.(png|jpe?g)]"""
-            )
+            .select("""td.fb-n > a[href~=(?i)\.(png|jpe?g)]""")
             .map { it.attr("href") }
 
         val poster = images.firstOrNull {
@@ -257,26 +263,27 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private suspend fun getPostResult(
         item: SourcedRow
     ): SearchResponse? = coroutineScope {
-    
+
         val originalName = rowName(item.row)
         val href = rowHref(item.row)
-    
+
         if (originalName.isBlank() || href.isBlank()) {
             return@coroutineScope null
         }
-    
+
         val url = resolve(item.origin, href)
-    
-        val name = if (isVideo(url)) {
+        val directVideo = isVideo(url)
+
+        val name = if (directVideo) {
             originalName.substringBeforeLast(".")
         } else {
             originalName
         }
-    
+
         val isTv = isTvSeries(url)
-    
-        // Direct video entries don't need homepage metadata requests.
-        if (isVideo(url)) {
+
+        // Direct collection videos need no homepage metadata or poster requests.
+        if (directVideo) {
             return@coroutineScope newAnimeSearchResponse(
                 name,
                 url,
@@ -288,21 +295,21 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 )
             }
         }
-    
+
         val metaTask = async {
             getExternalMetadata(name, isTv)
         }
-    
+
         val posterTask = async {
             getLocalPoster(url)
         }
-    
+
         val meta = metaTask.await()
-    
+
         val poster = meta?.posterPath?.let {
             "https://image.tmdb.org/t/p/w500$it"
         } ?: posterTask.await()
-    
+
         newAnimeSearchResponse(
             name,
             url,
@@ -310,7 +317,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         ) {
             this.posterUrl = poster
             this.score = Score.from10(meta?.voteAverage)
-    
+
             addDubStatus(
                 dubExist = "Dual" in name,
                 subExist = "ESub" in name
@@ -368,7 +375,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }
         }.awaitAll().flatten()
 
-        // Expand collection folders into individual video entries.
+        // Expand collection folders while retaining normal folders.
         val allPosts = expandCollectionFolders(
             (directPosts + yearPosts).distinctBy {
                 resolve(it.origin, rowHref(it.row))
@@ -484,17 +491,11 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     override suspend fun load(url: String): LoadResponse =
         coroutineScope {
 
-            // Handle direct video files from collection folders.
+            // Direct collection video: do not request its URL as an HTML page.
             if (isVideo(url)) {
 
                 val rawName = cleanTitle(
                     nameFromUrl(url).substringBeforeLast(".")
-                )
-
-                val meta = getExternalMetadata(
-                    rawName,
-                    false,
-                    fullDetails = true
                 )
 
                 return@coroutineScope newMovieLoadResponse(
@@ -502,39 +503,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                     url,
                     TvType.Movie,
                     url
-                ) {
-                    this.posterUrl = meta?.posterPath?.let {
-                        "https://image.tmdb.org/t/p/w500$it"
-                    }
-
-                    this.backgroundPosterUrl = meta?.backdropPath?.let {
-                        "https://image.tmdb.org/t/p/w1280$it"
-                    }
-
-                    this.plot = meta?.overview
-
-                    this.year = meta?.releaseDate
-                        ?.split("-")
-                        ?.firstOrNull()
-                        ?.toIntOrNull()
-
-                    this.score = Score.from10(meta?.voteAverage)
-
-                    meta?.id?.let {
-                        addTMDbId(it.toString())
-                    }
-
-                    addActors(
-                        meta?.credits?.cast?.map {
-                            Actor(
-                                it.name ?: "",
-                                it.profilePath?.let { path ->
-                                    "https://image.tmdb.org/t/p/w500$path"
-                                }
-                            )
-                        }
-                    )
-                }
+                )
             }
 
             val rawName = nameFromUrl(url)
@@ -582,7 +551,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }
 
             val poster = tmdbPoster ?: localPoster
-
             val rows = doc.select("tbody > tr:gt(1)")
 
             if (isTv) {
@@ -605,11 +573,9 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 var directEpisode = 0
 
                 rows.forEach { row ->
-
                     val href = rowHref(row)
 
                     if (!isFolder(row) && isVideo(href)) {
-
                         directEpisode++
 
                         episodes.add(
@@ -743,9 +709,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             """tbody > tr:gt(1) > td.fb-n > a[href~=(?i)\.(mkv|mp4)]"""
         ).mapIndexed { index, element ->
 
-            newEpisode(
-                resolve(origin, element.attr("href"))
-            ) {
+            newEpisode(resolve(origin, element.attr("href"))) {
                 this.name = element.text().trim()
                 this.season = seasonNumber
                 this.episode = index + 1
@@ -775,9 +739,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         return true
     }
 
-    data class SearchResult(
-        val search: List<Search>
-    )
+    data class SearchResult(val search: List<Search>)
 
     data class Search(
         val fetched: Boolean,
