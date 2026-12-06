@@ -39,6 +39,10 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      # Cache Gradle dependencies and build outputs
+      - name: Set up Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
@@ -89,7 +93,7 @@ jobs:
         working-directory: src
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon make makePluginsJson
+          ./gradlew --no-daemon --build-cache make makePluginsJson
 
       - name: Collect Build Files
         run: |
@@ -134,7 +138,6 @@ jobs:
           find . -maxdepth 1 -type f -name "*.cs3" -delete
           rm -f plugins.json
 
-          # Recopy generated files after cleanup
           find ../src -type f -name "*.cs3" -exec cp {} . \;
           cp ../src/build/plugins.json .
 
