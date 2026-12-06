@@ -161,37 +161,43 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                     val link = row.selectFirst("td.fb-n a")
                         ?: return@mapNotNull null
     
-                    val href = link.attr("abs:href")
-                    if (href.isBlank()) return@mapNotNull null
+                    val name = link.text().trim()
+                    val href = link.absUrl("href")
     
-                    Triple(
-                        row,
-                        link.text().trim(),
+                    if (name.isBlank() || href.isBlank()) {
+                        return@mapNotNull null
+                    }
+    
+                    val isFolder =
                         row.selectFirst("img[alt=folder]") != null ||
-                            href.endsWith("/")
-                    )
+                        href.endsWith("/")
+    
+                    Triple(row, name, isFolder)
                 }
     
                 val yearFolders = entries.filter {
                     it.third && yearRegex.matches(it.second)
                 }
     
+                // Add direct files and non-year folders
                 allItems.addAll(
                     entries.filterNot {
                         it.third && yearRegex.matches(it.second)
                     }.map { it.first }
                 )
     
+                // Expand year folders
                 for ((folderRow, _, _) in yearFolders) {
                     try {
                         val folderUrl = folderRow
                             .selectFirst("td.fb-n a")
-                            ?.attr("abs:href")
+                            ?.absUrl("href")
                             ?: continue
     
                         if (folderUrl.isBlank()) continue
     
                         val yearDocument = app.get(folderUrl).document
+    
                         allItems.addAll(yearDocument.select("tr"))
     
                     } catch (e: Exception) {
@@ -204,14 +210,16 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }
         }
     
+        // Remove duplicate entries
         val sortedItems = allItems
             .distinctBy {
-                it.selectFirst("td.fb-n a")?.attr("abs:href")
+                it.selectFirst("td.fb-n a")?.absUrl("href")
             }
             .sortedByDescending {
                 it.selectFirst("td.fb-d")?.text()?.trim().orEmpty()
             }
     
+        // Pagination
         val pageSize = 20
         val startIndex = (page - 1) * pageSize
     
@@ -219,6 +227,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             .drop(startIndex)
             .take(pageSize)
     
+        // Parse results using your existing function
         val home = pageItems.mapNotNull { row ->
             try {
                 getPostResult(row)
