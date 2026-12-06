@@ -28,6 +28,7 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.nodes.Element
+import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.*
@@ -54,9 +55,13 @@ data class TmdbCast(
     val character: String?
 )
 
+/** A row paired with the origin (scheme://host) of the server it was scraped from. */
+private data class SourcedRow(val row: Element, val origin: String)
+
 open class BdixDhakaFlix14Provider : MainAPI() {
+    // Default server (used by loadLinks / generic paths).
     override var mainUrl = "http://172.16.50.14"
-    override var name = "(BDIX) DhakaFlix 14"
+    override var name = "(BDIX) DhakaFlix"
     override val hasMainPage = true
     override val hasDownloadSupport = true
     override val hasQuickSearch = false
@@ -69,16 +74,43 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     open val tvSeriesKeyword: List<String>? = listOf("KOREAN%20TV%20%26%20WEB%20Series", "TV-WEB-Series")
     open val serverName: String = "DHAKA-FLIX-14"
 
+    // --- Server bases ------------------------------------------------------
+    private val base14 = "http://172.16.50.14/DHAKA-FLIX-14"
+    private val base7  = "http://172.16.50.7/DHAKA-FLIX-7"
+
+    // --- Category definitions ---------------------------------------------
+    // `data` is a `|`-separated list of FULL category URLs.
+    // A single URL = unmerged category. Multiple URLs = merged feed.
     override val mainPage = mainPageOf(
-        "Animation Movies (1080p)/" to "Animation Movies",
-        "English Movies (1080p)/($year) 1080p/" to "English Movies",
-        "Hindi Movies/" to "Hindi Movies",
-        "IMDb Top-250 Movies/" to "IMDb Top-250 Movies",
-        "SOUTH INDIAN MOVIES/Hindi Dubbed/" to "Hindi Dubbed",
-        "SOUTH INDIAN MOVIES/South Movies/" to "South Movies",
-        "/KOREAN TV %26 WEB Series/" to "Korean TV & WEB Series"
+        // Flat on .14 + year-foldered on .7
+        "$base14/Animation Movies (1080p)/|$base7/Animation Movies/" to "Animation Movies",
+        "$base14/English Movies (1080p)/|$base7/English Movies/"     to "English Movies",
+
+        // Single-source categories
+        "$base14/Hindi Movies/"                                     to "Hindi Movies",
+        "$base14/IMDb Top-250 Movies/"                              to "IMDb Top-250 Movies",
+        "$base14/SOUTH INDIAN MOVIES/Hindi Dubbed/"                 to "Hindi Dubbed",
+        "$base14/SOUTH INDIAN MOVIES/South Movies/"                 to "South Movies",
+        "$base14/KOREAN TV %26 WEB Series/"                         to "Korean TV & WEB Series"
     )
-    
+
+    // --- Helpers -----------------------------------------------------------
+
+    /** Resolve an href against an origin (scheme://authority). */
+    private fun resolve(origin: String, href: String): String = when {
+        href.startsWith("http") -> href
+        href.startsWith("/")    -> "$origin$href"
+        else                    -> "$origin/$href"
+    }
+
+    /** Extract scheme://authority from any absolute URL. */
+    private fun originOf(url: String): String = try {
+        val uri = URI(url)
+        "${uri.scheme}://${uri.authority}"
+    } catch (_: Exception) {
+        mainUrl
+    }
+
     private fun cleanTitle(title: String): String {
         return title
             .replace(Regex("""^\d{1,3}\.\s*"""), "")
@@ -87,7 +119,14 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             .trim()
     }
 
-    private suspend fun getExternalMetadata(rawName: String, isTv: Boolean, fullDetails: Boolean = false): TmdbItem? {
+    // Year folder names: "2025", "(2025)", "(2025) 1080p", "2025 1080p", etc.
+    private val yearFolderRegex = Regex("""^\(?\d{4}\)?(?:\s*.*)?$""")
+
+    private suspend fun getExternalMetadata(
+        rawName: String,
+        isTv: Boolean,
+        fullDetails: Boolean = false
+    ): TmdbItem? {
         val clean = cleanTitle(rawName)
         val type = if (isTv) "tv" else "movie"
         return try {
@@ -118,110 +157,115 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     private suspend fun getLocalPoster(url: String): String? {
         return try {
+            val origin = originOf(url)
             val doc = app.get(url, cacheTime = 60).document
             val allImages = doc.select("td.fb-n > a[href~=(?i)\\.(png|jpe?g)]").map { it.attr("href") }
             val posterPath = allImages.find { img ->
                 val lower = img.lowercase()
-                lower.contains("a_al_") || lower.contains("a11") || lower.contains("poster") || lower.contains("folder")
+                lower.contains("a_al_") || lower.contains("a11") ||
+                    lower.contains("poster") || lower.contains("folder")
             } ?: allImages.firstOrNull()
-            if (posterPath != null) mainUrl + posterPath else null
+            posterPath?.let { resolve(origin, it) }
         } catch (_: Exception) {
             null
         }
     }
 
+    private fun containsAnyLoop(text: String, keyword: List<String>?): Boolean {
+        if (!keyword.isNullOrEmpty()) {
+            for (k in keyword) {
+                if (text.contains(k, ignoreCase = true)) return true
+            }
+        }
+        return false
+    }
+
+    // --- Main page ---------------------------------------------------------
+
     override suspend fun getMainPage(
         page: Int,
         request: MainPageRequest
     ): HomePageResponse = coroutineScope {
-    
+
         val pageSize = 20
-    
-        val categoryUrl = "$mainUrl/$serverName/${request.data}"
-        val doc = app.get(categoryUrl).document
-        val rows = doc.select("tbody > tr:gt(1)").toList()
-    
-        // Detect year folders in every category.
-        val yearFolderRows = rows.filter { row ->
-            val name = row.selectFirst("td.fb-n > a")?.text()?.trim() ?: ""
-            val isFolder = row.selectFirst("td.fb-i > img")?.attr("alt") == "folder"
-    
-            isFolder && name.matches(Regex("""^\(?\d{4}\)?$"""))
-        }.sortedByDescending { row ->
-            row.selectFirst("td.fb-n > a")
-                ?.text()
-                ?.filter { it.isDigit() }
-                ?.toIntOrNull() ?: 0
-        }
-    
-        val yearHrefs = yearFolderRows.mapNotNull {
-            it.selectFirst("td.fb-n > a")?.attr("href")
-        }.toSet()
-    
-        // Keep entries that are not year folders.
-        val directPosts = rows.filter {
-            val href = it.selectFirst("td.fb-n > a")?.attr("href")
-            href !in yearHrefs
-        }
-    
-        // Fetch contents of all detected year folders.
-        val yearPosts = yearFolderRows.map { row ->
+        val categoryUrls = request.data.split("|").filter { it.isNotBlank() }
+
+        // Fetch every source in parallel, tagging each row with its origin.
+        val sourced: List<SourcedRow> = categoryUrls.map { categoryUrl ->
             async {
-                val a = row.selectFirst("td.fb-n > a")
-                    ?: return@async emptyList<Element>()
-    
-                val href = a.attr("href")
-                val yearUrl = if (href.startsWith("http")) {
-                    href
-                } else {
-                    mainUrl + href
-                }
-    
+                val origin = originOf(categoryUrl)
                 try {
-                    app.get(yearUrl).document
+                    app.get(categoryUrl).document
                         .select("tbody > tr:gt(1)")
-                        .toList()
-                } catch (e: Exception) {
+                        .map { SourcedRow(it, origin) }
+                } catch (_: Exception) {
                     emptyList()
                 }
             }
         }.awaitAll().flatten()
-    
-        // Combine direct entries and movies from all year folders.
-        val allPosts = directPosts + yearPosts
-    
-        // Sort by last modified date, newest first.
-        val sortedPosts = allPosts.sortedByDescending { row ->
-            row.selectFirst("td.fb-d")
+
+        // Detect year folders across all sources.
+        val yearFolderRows = sourced.filter { sr ->
+            val name = sr.row.selectFirst("td.fb-n > a")?.text()?.trim() ?: ""
+            val isFolder = sr.row.selectFirst("td.fb-i > img")?.attr("alt") == "folder"
+            isFolder && yearFolderRegex.matches(name)
+        }.sortedByDescending { sr ->
+            sr.row.selectFirst("td.fb-n > a")
                 ?.text()
-                ?.trim()
-                .orEmpty()
+                ?.filter { it.isDigit() }
+                ?.take(4)
+                ?.toIntOrNull() ?: 0
         }
-    
-        // Select only the requested page.
+
+        val yearHrefs = yearFolderRows.mapNotNull {
+            it.row.selectFirst("td.fb-n > a")?.attr("href")
+        }.toSet()
+
+        // Direct posts = everything that is not a year folder.
+        val directPosts = sourced.filter {
+            val href = it.row.selectFirst("td.fb-n > a")?.attr("href")
+            href !in yearHrefs
+        }
+
+        // Crawl every year folder against its own origin.
+        val yearPosts: List<SourcedRow> = yearFolderRows.map { sr ->
+            async {
+                val a = sr.row.selectFirst("td.fb-n > a")
+                    ?: return@async emptyList<SourcedRow>()
+                val href = a.attr("href")
+                val yearUrl = resolve(sr.origin, href)
+                try {
+                    app.get(yearUrl).document
+                        .select("tbody > tr:gt(1)")
+                        .map { SourcedRow(it, sr.origin) }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+        }.awaitAll().flatten()
+
+        val allPosts = (directPosts + yearPosts)
+            .distinctBy { it.row.selectFirst("td.fb-n > a")?.attr("href") }
+
+        val sortedPosts = allPosts.sortedByDescending { sr ->
+            sr.row.selectFirst("td.fb-d")?.text()?.trim().orEmpty()
+        }
+
         val startIndex = (page.coerceAtLeast(1) - 1) * pageSize
         val pagePosts = sortedPosts.drop(startIndex).take(pageSize)
-    
-        // Process current page.
-        val home = pagePosts.map { post ->
-            async {
-                getPostResult(post)
-            }
-        }.awaitAll().filterNotNull()
-    
-        newHomePageResponse(
-            request.name,
-            home,
-            pagePosts.size == pageSize
-        )
-    }
-    
 
-    private suspend fun getPostResult(post: Element): SearchResponse? = coroutineScope {
-        val folderHtml = post.selectFirst("td.fb-n > a") ?: return@coroutineScope null
+        val home = pagePosts.map { sr ->
+            async { getPostResult(sr) }
+        }.awaitAll().filterNotNull()
+
+        newHomePageResponse(request.name, home, pagePosts.size == pageSize)
+    }
+
+    private suspend fun getPostResult(sr: SourcedRow): SearchResponse? = coroutineScope {
+        val folderHtml = sr.row.selectFirst("td.fb-n > a") ?: return@coroutineScope null
         val name = folderHtml.text()
         if (name.isBlank()) return@coroutineScope null
-        val url = mainUrl + folderHtml.attr("href")
+        val url = resolve(sr.origin, folderHtml.attr("href"))
         val isTv = containsAnyLoop(url, tvSeriesKeyword)
 
         val metaDeferred = async { getExternalMetadata(name, isTv) }
@@ -242,41 +286,59 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     }
 
+    // --- Search ------------------------------------------------------------
+
     override suspend fun search(query: String): List<SearchResponse> = coroutineScope {
-        val body =
-            "{\"action\":\"get\",\"search\":{\"href\":\"/$serverName/\",\"pattern\":\"$query\",\"ignorecase\":true}}".toRequestBody(
-                "application/json".toMediaType()
-            )
-        val doc = app.post("$mainUrl/$serverName/", requestBody = body).text
-        val searchJson = AppUtils.parseJson<SearchResult>(doc)
-        
-        searchJson.search.take(40).map { post ->
-            async {
-                if (post.size == null) {
-                    val href = post.href
-                    val name = nameFromUrl(href)
-                    val url = if (href.startsWith("http")) href else mainUrl + href
-                    val isTv = containsAnyLoop(url, tvSeriesKeyword)
-                    
-                    val metaDeferred = async { getExternalMetadata(name, isTv) }
-                    val localPosterDeferred = async { getLocalPoster(url) }
+        // Search both servers so merged categories surface results from both.
+        val servers = listOf(
+            base14 to "DHAKA-FLIX-14",
+            base7  to "DHAKA-FLIX-7"
+        )
 
-                    val meta = metaDeferred.await()
-                    val tmdbPoster = meta?.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
-                    val localPoster = localPosterDeferred.await()
-                    val finalPoster = tmdbPoster ?: localPoster
+        val allResults: List<SearchResponse> = servers.flatMap { (base, server) ->
+            val origin = originOf(base)
+            val body = (
+                """{"action":"get","search":{"href":"/$server/","pattern":"$query","ignorecase":true}}"""
+            ).toRequestBody("application/json".toMediaType())
 
-                    newAnimeSearchResponse(name, url, if (isTv) TvType.TvSeries else TvType.Movie) {
-                        this.posterUrl = finalPoster
-                        this.score = Score.from10(meta?.voteAverage)
-                        addDubStatus(
-                            dubExist = "Dual" in name,
-                            subExist = "ESub" in name
-                        )
+            try {
+                val doc = app.post("$base/", requestBody = body).text
+                val parsed = AppUtils.parseJson<SearchResult>(doc)
+
+                parsed.search.take(40).map { post ->
+                    async {
+                        if (post.size == null) {
+                            val href = post.href
+                            val name = nameFromUrl(href)
+                            val url = resolve(origin, href)
+                            val isTv = containsAnyLoop(url, tvSeriesKeyword)
+
+                            val metaDeferred = async { getExternalMetadata(name, isTv) }
+                            val localPosterDeferred = async { getLocalPoster(url) }
+
+                            val meta = metaDeferred.await()
+                            val tmdbPoster = meta?.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
+                            val localPoster = localPosterDeferred.await()
+                            val finalPoster = tmdbPoster ?: localPoster
+
+                            newAnimeSearchResponse(name, url, if (isTv) TvType.TvSeries else TvType.Movie) {
+                                this.posterUrl = finalPoster
+                                this.score = Score.from10(meta?.voteAverage)
+                                addDubStatus(
+                                    dubExist = "Dual" in name,
+                                    subExist = "ESub" in name
+                                )
+                            }
+                        } else null
                     }
-                } else null
+                }.awaitAll().filterNotNull()
+            } catch (_: Exception) {
+                emptyList()
             }
-        }.awaitAll().filterNotNull()
+        }
+
+        allResults
+            .distinctBy { it.url }
     }
 
     private val nameRegex = Regex(""".*/([^/]+)(?:/[^/]*)*$""")
@@ -286,9 +348,12 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         return name.toString()
     }
 
+    // --- Load --------------------------------------------------------------
+
     override suspend fun load(url: String): LoadResponse = coroutineScope {
         val rawName = nameFromUrl(url)
         val isTv = containsAnyLoop(url, tvSeriesKeyword)
+        val origin = originOf(url)
 
         val docDeferred = async { app.get(url).document }
         val metaDeferred = async { getExternalMetadata(rawName, isTv, fullDetails = true) }
@@ -298,14 +363,15 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
         val tmdbPoster = meta?.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
         val tmdbBackdrop = meta?.backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
-        
+
         val allImages = doc.select("td.fb-n > a[href~=(?i)\\.(png|jpe?g)]").map { it.attr("href") }
         val posterPath = allImages.find { img ->
             val lower = img.lowercase()
-            lower.contains("a_al_") || lower.contains("a11") || lower.contains("poster") || lower.contains("folder")
+            lower.contains("a_al_") || lower.contains("a11") ||
+                lower.contains("poster") || lower.contains("folder")
         } ?: allImages.firstOrNull()
-        
-        val localPoster = if (posterPath != null) mainUrl + posterPath else null
+
+        val localPoster = posterPath?.let { resolve(origin, it) }
         val finalPoster = tmdbPoster ?: localPoster
 
         val tableHtml = doc.select("tbody > tr:gt(1)")
@@ -317,17 +383,19 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
             tableHtml.forEach {
                 val aHtml = it.selectFirst("td.fb-n > a")
-                val link = mainUrl + aHtml?.attr("href")
+                val href = aHtml?.attr("href") ?: return@forEach
+                val link = resolve(origin, href)
+
                 if (it.selectFirst("td.fb-i > img")?.attr("alt") == "folder") {
                     seasonNum++
                     if (link.isNotBlank()) {
                         seasonFolders.add(Pair(link, seasonNum))
                     }
-                } else if (aHtml?.attr("href")?.contains(Regex("(?i)\\.(mkv|mp4)")) == true) {
-                    val tittle = aHtml.text()
+                } else if (href.contains(Regex("(?i)\\.(mkv|mp4)"))) {
+                    val title = aHtml.text()
                     episodesData.add(
                         newEpisode(link) {
-                            this.name = tittle
+                            this.name = title
                             this.season = 1
                         }
                     )
@@ -350,36 +418,47 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 this.posterUrl = finalPoster
                 this.backgroundPosterUrl = tmdbBackdrop
                 this.plot = meta?.overview
-                this.year = (meta?.firstAirDate ?: meta?.releaseDate)?.split("-")?.firstOrNull()?.toIntOrNull()
+                this.year = (meta?.firstAirDate ?: meta?.releaseDate)
+                    ?.split("-")?.firstOrNull()?.toIntOrNull()
                 this.score = Score.from10(meta?.voteAverage)
                 meta?.id?.let { addTMDbId(it.toString()) }
-                addActors(meta?.credits?.cast?.map { Actor(it.name ?: "", it.profilePath?.let { "https://image.tmdb.org/t/p/w500$it" }) })
+                addActors(meta?.credits?.cast?.map {
+                    Actor(it.name ?: "", it.profilePath?.let { p -> "https://image.tmdb.org/t/p/w500$p" })
+                })
             }
         } else {
-            val folderHtml = tableHtml.select("td.fb-n > a[href~=(?i)\\.(mkv|mp4)]")
-            val link = mainUrl + folderHtml.attr("href")
-            newMovieLoadResponse(rawName, url, TvType.Movie, link) {
+            val fileLink = tableHtml
+                .select("td.fb-n > a[href~=(?i)\\.(mkv|mp4)]")
+                .firstOrNull()
+                ?.attr("href")
+                ?.let { resolve(origin, it) }
+
+            newMovieLoadResponse(rawName, url, TvType.Movie, fileLink ?: url) {
                 this.posterUrl = finalPoster
                 this.backgroundPosterUrl = tmdbBackdrop
                 this.plot = meta?.overview
                 this.year = meta?.releaseDate?.split("-")?.firstOrNull()?.toIntOrNull()
                 this.score = Score.from10(meta?.voteAverage)
                 meta?.id?.let { addTMDbId(it.toString()) }
-                addActors(meta?.credits?.cast?.map { Actor(it.name ?: "", it.profilePath?.let { "https://image.tmdb.org/t/p/w500$it" }) })
+                addActors(meta?.credits?.cast?.map {
+                    Actor(it.name ?: "", it.profilePath?.let { p -> "https://image.tmdb.org/t/p/w500$p" })
+                })
             }
         }
     }
 
     private suspend fun seasonExtractor(
-        url: String, episodesData: MutableList<Episode>, seasonNum: Int
+        url: String,
+        episodesData: MutableList<Episode>,
+        seasonNum: Int
     ) {
+        val origin = originOf(url)
         val doc = app.get(url).document
         var episodeNum = 0
         doc.select("tbody > tr:gt(1) > td.fb-n > a[href~=(?i)\\.(mkv|mp4)]").forEach {
             episodeNum++
-            val folderHtml = it.select("a")
-            val name = folderHtml.text()
-            val link = mainUrl + folderHtml.attr("href")
+            val name = it.text()
+            val link = resolve(origin, it.attr("href"))
             episodesData.add(
                 newEpisode(link) {
                     this.name = name
@@ -390,16 +469,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     }
 
-    private fun containsAnyLoop(text: String, keyword: List<String>?): Boolean {
-        if (!keyword.isNullOrEmpty()) {
-            for (keyword in keyword) {
-                if (text.contains(keyword, ignoreCase = true)) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
+    // --- Link loading ------------------------------------------------------
 
     override suspend fun loadLinks(
         data: String,
@@ -409,11 +479,16 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     ): Boolean {
         callback.invoke(
             newExtractorLink(
-                data, this.name, url = data, type = ExtractorLinkType.VIDEO
+                data,
+                this.name,
+                url = data,
+                type = ExtractorLinkType.VIDEO
             )
         )
         return true
     }
+
+    // --- Search response models -------------------------------------------
 
     data class SearchResult(
         val search: List<Search>
