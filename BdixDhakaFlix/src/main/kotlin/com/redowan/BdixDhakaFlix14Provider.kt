@@ -69,15 +69,17 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     open val tvSeriesKeyword: List<String>? = listOf("KOREAN%20TV%20%26%20WEB%20Series", "TV-WEB-Series")
     open val serverName: String = "DHAKA-FLIX-14"
 
-    override val mainPage = mainPageOf(
-        "Animation Movies (1080p)/" to "Animation Movies",
-        "English Movies (1080p)/($year) 1080p/" to "English Movies",
-        "Hindi Movies/($year)/" to "Hindi Movies",
-        "IMDb Top-250 Movies/" to "IMDb Top-250 Movies",
-        "SOUTH INDIAN MOVIES/Hindi Dubbed/" to "Hindi Dubbed",
-        "SOUTH INDIAN MOVIES/South Movies/$year/" to "South Movies",
-        "/KOREAN TV %26 WEB Series/" to "Korean TV & WEB Series"
-    )
+    companion object {
+        val mainPage = listOf(
+            "KOREAN TV & WEB Series/" to "Korean TV & WEB Series",
+            "MERGED_ANIMATION" to "Animation Movies",
+            "SOUTH INDIAN MOVIES/Hindi Dubbed/" to "Hindi Dubbed",
+            "SOUTH INDIAN MOVIES/South Movies/" to "South Movies",
+            "MERGED_ENGLISH" to "English Movies",
+            "Hindi Movies/" to "Hindi Movies",
+            "IMDb Top-250 Movies/" to "IMDb Top-250 Movies"
+        )
+    }
 
     private fun cleanTitle(title: String): String {
         return title
@@ -138,60 +140,84 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     
         val pageSize = 20
     
-        val categoryUrl = "$mainUrl/$serverName/${request.data}"
-        val doc = app.get(categoryUrl).document
-        val rows = doc.select("tbody > tr:gt(1)").toList()
+        // Configure source directories.
+        val sourceUrls = when (request.data) {
     
-        // Detect year folders in every category.
-        val yearFolderRows = rows.filter { row ->
-            val name = row.selectFirst("td.fb-n > a")?.text()?.trim() ?: ""
-            val isFolder = row.selectFirst("td.fb-i > img")?.attr("alt") == "folder"
+            "MERGED_ANIMATION" -> listOf(
+                "$mainUrl/$serverName/Animation Movies/",
+                "$mainUrl/$serverName/Animation Movies (1080p)/"
+            )
     
-            isFolder && name.matches(Regex("""^\(?\d{4}\)?$"""))
-        }.sortedByDescending { row ->
-            row.selectFirst("td.fb-n > a")
-                ?.text()
-                ?.filter { it.isDigit() }
-                ?.toIntOrNull() ?: 0
+            "MERGED_ENGLISH" -> listOf(
+                "$mainUrl/$serverName/English Movies (1080p)/",
+                "http://172.16.50.7/DHAKA-FLIX-7/English Movies/"
+            )
+    
+            else -> listOf(
+                "$mainUrl/$serverName/${request.data}"
+            )
         }
     
-        val yearHrefs = yearFolderRows.mapNotNull {
-            it.selectFirst("td.fb-n > a")?.attr("href")
-        }.toSet()
+        val allPosts = mutableListOf<Element>()
     
-        // Keep entries that are not year folders.
-        val directPosts = rows.filter {
-            val href = it.selectFirst("td.fb-n > a")?.attr("href")
-            href !in yearHrefs
-        }
+        // Fetch each source directory.
+        for (sourceUrl in sourceUrls) {
     
-        // Fetch contents of all detected year folders.
-        val yearPosts = yearFolderRows.map { row ->
-            async {
-                val a = row.selectFirst("td.fb-n > a")
-                    ?: return@async emptyList<Element>()
-    
-                val href = a.attr("href")
-                val yearUrl = if (href.startsWith("http")) {
-                    href
-                } else {
-                    mainUrl + href
-                }
-    
-                try {
-                    app.get(yearUrl).document
-                        .select("tbody > tr:gt(1)")
-                        .toList()
-                } catch (e: Exception) {
-                    emptyList()
-                }
+            val rows = try {
+                app.get(sourceUrl).document
+                    .select("tbody > tr:gt(1)")
+                    .toList()
+            } catch (e: Exception) {
+                emptyList()
             }
-        }.awaitAll().flatten()
     
-        // Combine direct entries and movies from all year folders.
-        val allPosts = directPosts + yearPosts
+            // Detect year folders.
+            val yearFolderRows = rows.filter { row ->
+                val name = row.selectFirst("td.fb-n > a")
+                    ?.text()?.trim().orEmpty()
     
-        // Sort by last modified date, newest first.
+                val isFolder = row.selectFirst("td.fb-i > img")
+                    ?.attr("alt") == "folder"
+    
+                isFolder && name.matches(Regex("""^\(?\d{4}\)?$"""))
+            }
+    
+            val yearHrefs = yearFolderRows.mapNotNull {
+                it.selectFirst("td.fb-n > a")?.absUrl("href")
+            }.toSet()
+    
+            // Keep direct entries, excluding year folders.
+            val directPosts = rows.filter { row ->
+                val href = row.selectFirst("td.fb-n > a")
+                    ?.absUrl("href")
+    
+                href !in yearHrefs
+            }
+    
+            allPosts.addAll(directPosts)
+    
+            // Fetch year-folder contents.
+            val yearPosts = yearFolderRows.map { row ->
+                async {
+                    val a = row.selectFirst("td.fb-n > a")
+                        ?: return@async emptyList<Element>()
+    
+                    val yearUrl = a.absUrl("href")
+    
+                    try {
+                        app.get(yearUrl).document
+                            .select("tbody > tr:gt(1)")
+                            .toList()
+                    } catch (e: Exception) {
+                        emptyList()
+                    }
+                }
+            }.awaitAll().flatten()
+    
+            allPosts.addAll(yearPosts)
+        }
+    
+        // Sort globally by last modified date.
         val sortedPosts = allPosts.sortedByDescending { row ->
             row.selectFirst("td.fb-d")
                 ?.text()
@@ -199,7 +225,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 .orEmpty()
         }
     
-        // Select only the requested page.
+        // Pagination.
         val startIndex = (page.coerceAtLeast(1) - 1) * pageSize
         val pagePosts = sortedPosts.drop(startIndex).take(pageSize)
     
@@ -210,10 +236,12 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }
         }.awaitAll().filterNotNull()
     
+        val hasNext = sortedPosts.size > startIndex + pageSize
+    
         newHomePageResponse(
             request.name,
             home,
-            pagePosts.size == pageSize
+            hasNext
         )
     }
 
