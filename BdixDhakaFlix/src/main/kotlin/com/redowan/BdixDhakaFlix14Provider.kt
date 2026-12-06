@@ -688,7 +688,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                     }
 
                 newMovieLoadResponse(
-                    rawName,
+                    "$cleanedTitle | $rawTitle",
                     url,
                     TvType.Movie,
                     fileLink ?: url
@@ -746,24 +746,26 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     }
 
     override suspend fun loadLinks(
-        data: String,
-        isCasting: Boolean,
-        subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit
-    ): Boolean {
+    data: String,
+    isCasting: Boolean,
+    subtitleCallback: (SubtitleFile) -> Unit,
+    callback: (ExtractorLink) -> Unit
+): Boolean {
+    val rawTitle = nameFromUrl(data)
+    val cleanedTitle = cleanTitle(rawTitle)
 
-        callback.invoke(
-            newExtractorLink(
-                data,
-                this.name,
-                url = data,
-                type = ExtractorLinkType.VIDEO
-            )
+    callback.invoke(
+        newExtractorLink(
+            this.name,
+            "$cleanedTitle | $rawTitle",
+            url = data,
+            type = ExtractorLinkType.VIDEO
         )
+    )
 
-        return true
-    }
-
+    return true
+}
+    
     data class SearchResult(val search: List<Search>)
 
     data class Search(
