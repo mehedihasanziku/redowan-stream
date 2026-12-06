@@ -130,112 +130,109 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     }
 
-
-override suspend fun getMainPage(
-    page: Int,
-    request: MainPageRequest
-): HomePageResponse = coroutineScope {
-
-    val pageSize = 20
-
-    val sourceUrls = when (request.data) {
-
-        "MERGED_ANIMATION" -> listOf(
-            "$mainUrl/$serverName/Animation Movies/",
-            "$mainUrl/$serverName/Animation Movies (1080p)/"
-        )
-
-        "MERGED_ENGLISH" -> listOf(
-            "$mainUrl/$serverName/English Movies (1080p)/",
-            "http://172.16.50.7/DHAKA-FLIX-7/English Movies/"
-        )
-
-        else -> listOf(
-            "$mainUrl/$serverName/${request.data.trimStart('/')}"
-        )
-    }
-
-    fun isFolder(row: Element): Boolean {
-        val a = row.selectFirst("td.fb-n > a") ?: return false
-        val img = row.selectFirst("td.fb-i > img")
-
-        return a.attr("href").trim().endsWith("/") ||
-            img?.attr("alt")?.contains("folder", ignoreCase = true) == true ||
-            img?.attr("src")?.contains("folder", ignoreCase = true) == true
-    }
-
-    fun isYearFolder(row: Element): Boolean {
-        if (!isFolder(row)) return false
-
-        val name = row.selectFirst("td.fb-n > a")
-            ?.text()?.trim().orEmpty()
-
-        return name.matches(Regex("""^\(?\d{4}\)?$"""))
-    }
-
-    val allPosts = mutableListOf<Element>()
-
-    for (sourceUrl in sourceUrls) {
-
-        val rows = try {
-            app.get(sourceUrl).document
-                .select("tbody > tr:gt(1)")
-                .toList()
-        } catch (e: Exception) {
-            println("Directory failed: $sourceUrl - ${e.message}")
-            emptyList()
+    override suspend fun getMainPage(
+        page: Int,
+        request: MainPageRequest
+    ): HomePageResponse {
+        val sources = when (request.data) {
+            "MERGED_ANIMATION" -> listOf(
+                "$mainUrl/$serverName/Animation Movies/",
+                "$mainUrl/$serverName/Animation Movies (1080p)/"
+            )
+    
+            "MERGED_ENGLISH" -> listOf(
+                "$mainUrl/$serverName/English Movies (1080p)/",
+                "http://172.16.50.7/DHAKA-FLIX-7/English Movies/"
+            )
+    
+            else -> listOf(
+                "$mainUrl/$serverName/${request.data}"
+            )
         }
-
-        val yearFolders = rows.filter { isYearFolder(it) }
-
-        // Include direct movie files only.
-        allPosts.addAll(rows.filterNot { isFolder(it) })
-
-        // Fetch and include movies inside year folders.
-        val yearPosts = yearFolders.map { row ->
-            async {
-                val yearUrl = row.selectFirst("td.fb-n > a")
-                    ?.absUrl("href")
-                    ?: return@async emptyList<Element>()
-
-                try {
-                    app.get(yearUrl).document
-                        .select("tbody > tr:gt(1)")
-                        .filterNot { isFolder(it) }
-                } catch (e: Exception) {
-                    println("Year directory failed: $yearUrl - ${e.message}")
-                    emptyList()
+    
+        val yearRegex = Regex("""^\(?\d{4}\)?$""")
+        val allItems = mutableListOf<Element>()
+    
+        for (source in sources) {
+            try {
+                val document = app.get(source).document
+                val rows = document.select("tr")
+    
+                val entries = rows.mapNotNull { row ->
+                    val link = row.selectFirst("td.fb-n a") ?: return@mapNotNull null
+                    val href = link.attr("abs:href").ifBlank {
+                        link.absUrl("href")
+                    }
+    
+                    if (href.isBlank()) return@mapNotNull null
+    
+                    Triple(
+                        row,
+                        link.text().trim(),
+                        row.selectFirst("img[alt=folder]") != null ||
+                            href.endsWith("/")
+                    )
                 }
+    
+                val yearFolders = entries.filter {
+                    it.third && yearRegex.matches(it.second)
+                }
+    
+                allItems.addAll(
+                    entries.filterNot {
+                        it.third && yearRegex.matches(it.second)
+                    }.map { it.first }
+                )
+    
+                for ((folderRow, _, _) in yearFolders) {
+                    try {
+                        val folderUrl = folderRow.selectFirst("td.fb-n a")
+                            ?.attr("abs:href")
+                            ?: continue
+    
+                        if (folderUrl.isBlank()) continue
+    
+                        val yearDocument = app.get(folderUrl).document
+                        allItems.addAll(yearDocument.select("tr"))
+                    } catch (e: Exception) {
+                        logError("Year folder error: ${e.message}")
+                    }
+                }
+            } catch (e: Exception) {
+                logError("Source error: $source : ${e.message}")
             }
-        }.awaitAll().flatten()
-
-        allPosts.addAll(yearPosts)
-    }
-
-    val sortedPosts = allPosts.sortedByDescending { row ->
-        row.selectFirst("td.fb-d")
-            ?.text()
-            ?.trim()
-            .orEmpty()
-    }
-
-    val startIndex = (page.coerceAtLeast(1) - 1) * pageSize
-    val pagePosts = sortedPosts.drop(startIndex).take(pageSize)
-
-    val home = pagePosts.map { post ->
-        async {
-            getPostResult(post)
         }
-    }.awaitAll().filterNotNull()
-
-    val hasNext = sortedPosts.size > startIndex + pageSize
-
-    newHomePageResponse(
-        request.name,
-        home,
-        hasNext
-    )
-}
+    
+        val sortedItems = allItems.distinctBy {
+            it.selectFirst("td.fb-n a")?.attr("abs:href")
+        }.sortedByDescending {
+            it.selectFirst("td.fb-d")?.text()?.trim().orEmpty()
+        }
+    
+        val pageSize = 20
+        val startIndex = (page - 1) * pageSize
+        val pageItems = sortedItems.drop(startIndex).take(pageSize)
+    
+        val home = pageItems.mapNotNull { row ->
+            try {
+                val link = row.selectFirst("td.fb-n a") ?: return@mapNotNull null
+                val href = link.attr("abs:href")
+                if (href.isBlank()) return@mapNotNull null
+    
+                getPostResult(row, href)
+            } catch (e: Exception) {
+                logError("Post parsing error: ${e.message}")
+                null
+            }
+        }
+    
+        return newHomePageResponse(
+            request.name,
+            home,
+            sortedItems.size > startIndex + pageSize
+        )
+    }
+    
 
     private suspend fun getPostResult(post: Element): SearchResponse? = coroutineScope {
         val folderHtml = post.selectFirst("td.fb-n > a") ?: return@coroutineScope null
