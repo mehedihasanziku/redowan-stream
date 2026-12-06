@@ -34,9 +34,11 @@ jobs:
           java-version: 17
 
       - name: Set up Android SDK
-        run: |
-          echo "y" | sdkmanager --licenses >/dev/null 2>&1
-          sdkmanager platform-tools >/dev/null 2>&1
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
 
       - name: Increment Plugin Versions
         working-directory: src
