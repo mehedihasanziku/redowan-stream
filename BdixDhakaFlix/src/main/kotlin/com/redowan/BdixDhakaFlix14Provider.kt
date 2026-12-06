@@ -83,7 +83,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     // A single URL = unmerged category. Multiple URLs = merged feed.
     override val mainPage = mainPageOf(
         // Flat on .14 + year-foldered on .7
-        "$base14/Animation Movies (1080p)/|$base7/Animation Movies/" to "Animation Movies",
+        "$base14/Animation Movies (1080p)/|$base14/Animation Movies/" to "Animation Movies",
         "$base14/English Movies (1080p)/|$base7/English Movies/"     to "English Movies",
 
         // Single-source categories
