@@ -130,119 +130,132 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     }
 
-    override suspend fun getMainPage(
-        page: Int,
-        request: MainPageRequest
-    ): HomePageResponse {
-        val sources = when (request.data) {
-            "MERGED_ANIMATION" -> listOf(
-                "$mainUrl/$serverName/Animation Movies/",
-                "$mainUrl/$serverName/Animation Movies (1080p)/"
-            )
-    
-            "MERGED_ENGLISH" -> listOf(
-                "$mainUrl/$serverName/English Movies (1080p)/",
-                "http://172.16.50.7/DHAKA-FLIX-7/English Movies/"
-            )
-    
-            else -> listOf(
-                "$mainUrl/$serverName/${request.data}"
-            )
-        }
-    
-        val yearRegex = Regex("""^\(?\d{4}\)?$""")
-        val allItems = mutableListOf<Element>()
-    
-        for (source in sources) {
-            try {
-                val document = app.get(source).document
-    
-                val entries = document.select("tr").mapNotNull { row ->
-                    val link = row.selectFirst("td.fb-n a")
-                        ?: return@mapNotNull null
-    
-                    val name = link.text().trim()
-                    val href = link.absUrl("href")
-    
-                    if (name.isBlank() || href.isBlank()) {
-                        return@mapNotNull null
-                    }
-    
-                    val isFolder =
-                        row.selectFirst("img[alt=folder]") != null ||
-                        href.endsWith("/")
-    
-                    Triple(row, name, isFolder)
-                }
-    
-                val yearFolders = entries.filter {
-                    it.third && yearRegex.matches(it.second)
-                }
-    
-                // Add direct files and non-year folders
-                allItems.addAll(
-                    entries.filterNot {
-                        it.third && yearRegex.matches(it.second)
-                    }.map { it.first }
-                )
-    
-                // Expand year folders
-                for ((folderRow, _, _) in yearFolders) {
-                    try {
-                        val folderUrl = folderRow
-                            .selectFirst("td.fb-n a")
-                            ?.absUrl("href")
-                            ?: continue
-    
-                        if (folderUrl.isBlank()) continue
-    
-                        val yearDocument = app.get(folderUrl).document
-    
-                        allItems.addAll(yearDocument.select("tr"))
-    
-                    } catch (e: Exception) {
-                        println("Year folder error: ${e.message}")
-                    }
-                }
-    
-            } catch (e: Exception) {
-                println("Source error: $source : ${e.message}")
-            }
-        }
-    
-        // Remove duplicate entries
-        val sortedItems = allItems
-            .distinctBy {
-                it.selectFirst("td.fb-n a")?.absUrl("href")
-            }
-            .sortedByDescending {
-                it.selectFirst("td.fb-d")?.text()?.trim().orEmpty()
-            }
-    
-        // Pagination
-        val pageSize = 20
-        val startIndex = (page - 1) * pageSize
-    
-        val pageItems = sortedItems
-            .drop(startIndex)
-            .take(pageSize)
-    
-        // Parse results using your existing function
-        val home = pageItems.mapNotNull { row ->
-            try {
-                getPostResult(row)
-            } catch (e: Exception) {
-                println("Post parsing error: ${e.message}")
-                null
-            }
-        }
-    
-        return newHomePageResponse(
-            request.name,
-            home,
-            sortedItems.size > startIndex + pageSize
+override suspend fun getMainPage(
+    page: Int,
+    request: MainPageRequest
+): HomePageResponse {
+    val sources = when (request.data) {
+        "MERGED_ANIMATION" -> listOf(
+            "$mainUrl/$serverName/Animation Movies/",
+            "$mainUrl/$serverName/Animation Movies (1080p)/"
         )
+
+        "MERGED_ENGLISH" -> listOf(
+            "$mainUrl/$serverName/English Movies (1080p)/",
+            "http://172.16.50.7/DHAKA-FLIX-7/English Movies/"
+        )
+
+        else -> listOf("$mainUrl/$serverName/${request.data}")
     }
+
+    val yearRegex = Regex("""^\(?\d{4}\)?$""")
+    val allItems = mutableListOf<Element>()
+
+    println("HOMEPAGE: ${request.name} | ${request.data}")
+
+    for (source in sources) {
+        try {
+            println("SOURCE: $source")
+
+            val document = app.get(source).document
+            val rows = document.select("tr")
+
+            println("TOTAL ROWS: ${rows.size}")
+
+            val entries = rows.mapNotNull { row ->
+                val link = row.selectFirst("td.fb-n a")
+                    ?: return@mapNotNull null
+
+                val name = link.text().trim()
+                val href = link.absUrl("href")
+
+                val isFolder =
+                    row.selectFirst("img[alt=folder]") != null ||
+                    href.endsWith("/")
+
+                println("ENTRY: $name | folder=$isFolder | $href")
+
+                Triple(row, name, isFolder)
+            }
+
+            println("MATCHED ENTRIES: ${entries.size}")
+
+            val yearFolders = entries.filter {
+                it.third && yearRegex.matches(it.second)
+            }
+
+            println("YEAR FOLDERS: ${yearFolders.size}")
+
+            allItems.addAll(
+                entries.filterNot {
+                    it.third && yearRegex.matches(it.second)
+                }.map { it.first }
+            )
+
+            for ((folderRow, year, _) in yearFolders) {
+                try {
+                    val folderUrl = folderRow
+                        .selectFirst("td.fb-n a")
+                        ?.absUrl("href")
+                        ?: continue
+
+                    println("READING YEAR: $year | $folderUrl")
+
+                    val yearDocument = app.get(folderUrl).document
+                    val yearRows = yearDocument.select("tr")
+
+                    println("YEAR ROWS: ${yearRows.size}")
+
+                    allItems.addAll(yearRows)
+
+                } catch (e: Exception) {
+                    println("YEAR ERROR: ${e.message}")
+                }
+            }
+
+        } catch (e: Exception) {
+            println("SOURCE ERROR: ${e.message}")
+        }
+    }
+
+    println("ALL ITEMS BEFORE SORT: ${allItems.size}")
+
+    val sortedItems = allItems
+        .distinctBy {
+            it.selectFirst("td.fb-n a")?.absUrl("href")
+        }
+        .sortedByDescending {
+            it.selectFirst("td.fb-d")?.text()?.trim().orEmpty()
+        }
+
+    println("UNIQUE ITEMS: ${sortedItems.size}")
+
+    val pageSize = 20
+    val startIndex = (page - 1) * pageSize
+
+    val pageItems = sortedItems.drop(startIndex).take(pageSize)
+
+    println("PAGE ITEMS: ${pageItems.size}")
+
+    val home = pageItems.mapNotNull { row ->
+        try {
+            val result = getPostResult(row)
+            println("POST RESULT: ${result?.name}")
+            result
+        } catch (e: Exception) {
+            println("POST ERROR: ${e.message}")
+            null
+        }
+    }
+
+    println("FINAL HOMEPAGE ITEMS: ${home.size}")
+
+    return newHomePageResponse(
+        request.name,
+        home,
+        sortedItems.size > startIndex + pageSize
+    )
+}
     
 
     private suspend fun getPostResult(post: Element): SearchResponse? = coroutineScope {
