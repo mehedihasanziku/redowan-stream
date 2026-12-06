@@ -69,17 +69,15 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     open val tvSeriesKeyword: List<String>? = listOf("KOREAN%20TV%20%26%20WEB%20Series", "TV-WEB-Series")
     open val serverName: String = "DHAKA-FLIX-14"
 
-    companion object {
-        val mainPage = listOf(
-            "KOREAN TV & WEB Series/" to "Korean TV & WEB Series",
-            "MERGED_ANIMATION" to "Animation Movies",
-            "SOUTH INDIAN MOVIES/Hindi Dubbed/" to "Hindi Dubbed",
-            "SOUTH INDIAN MOVIES/South Movies/" to "South Movies",
-            "MERGED_ENGLISH" to "English Movies",
-            "Hindi Movies/" to "Hindi Movies",
-            "IMDb Top-250 Movies/" to "IMDb Top-250 Movies"
-        )
-    }
+    override val mainPage = mainPageOf(
+        "KOREAN TV %26 WEB Series/" to "Korean TV & WEB Series",
+        "MERGED_ANIMATION" to "Animation Movies",
+        "SOUTH INDIAN MOVIES/Hindi Dubbed/" to "Hindi Dubbed",
+        "SOUTH INDIAN MOVIES/South Movies/" to "South Movies",
+        "MERGED_ENGLISH" to "English Movies",
+        "Hindi Movies/" to "Hindi Movies",
+        "IMDb Top-250 Movies/" to "IMDb Top-250 Movies"
+    )
 
     private fun cleanTitle(title: String): String {
         return title
