@@ -1,3 +1,4 @@
+
 name: Build
 
 on:
@@ -10,7 +11,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: build
+  group: build-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -21,11 +22,16 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout source
+      - name: Checkout Source
         uses: actions/checkout@v6
         with:
           path: src
-          token: ${{ github.token }}
+
+      - name: Checkout Builds Branch
+        uses: actions/checkout@v6
+        with:
+          ref: builds
+          path: builds
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -75,10 +81,41 @@ jobs:
           )
 
           path.write_text(content)
-
           print(f"{path}: {old} -> {new}")
           PY
           done
+
+      - name: Build Plugins
+        working-directory: src
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon make makePluginsJson
+
+      - name: Collect Build Files
+        run: |
+          set -e
+
+          find src -type f -name "*.cs3" -exec cp {} builds/ \;
+
+          cp src/build/plugins.json builds/
+
+          echo "Generated files:"
+          ls -lah builds/
+
+          if ! find builds -maxdepth 1 -type f -name "*.cs3" | grep -q .; then
+            echo "ERROR: No .cs3 files found"
+            exit 1
+          fi
+
+          if [ ! -f builds/plugins.json ]; then
+            echo "ERROR: plugins.json not found"
+            exit 1
+          fi
+
+      - name: Commit Version Updates
+        working-directory: src
+        run: |
+          set -e
 
           if [ -n "$(git status --porcelain)" ]; then
             git config user.email "actions@github.com"
@@ -89,51 +126,26 @@ jobs:
             git push
           fi
 
-      - name: Build Plugins
-        working-directory: src
+      - name: Push Builds
+        working-directory: builds
         run: |
-          chmod +x gradlew
-          ./gradlew --no-daemon make makePluginsJson
+          set -e
 
-      - name: Collect Build Files
-        run: |
-          mkdir -p output
+          find . -maxdepth 1 -type f -name "*.cs3" -delete
+          rm -f plugins.json
 
-          find src -type f -name "*.cs3" -exec cp {} output/ \;
+          # Recopy generated files after cleanup
+          find ../src -type f -name "*.cs3" -exec cp {} . \;
+          cp ../src/build/plugins.json .
 
-          cp src/build/plugins.json output/
-
-          echo "Generated files:"
-          ls -lah output/
-
-          if ! find output -maxdepth 1 -type f -name "*.cs3" | grep -q .; then
-            echo "ERROR: No .cs3 files found"
-            exit 1
-          fi
-
-          if [ ! -f output/plugins.json ]; then
-            echo "ERROR: plugins.json not found"
-            exit 1
-          fi
-
-      - name: Publish Builds
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cd output
-
-          git init
-          git checkout --orphan builds
-
-          git config user.email "actions@github.com"
-          git config user.name "GitHub Actions"
+          git config --local user.email "actions@github.com"
+          git config --local user.name "GitHub Actions"
 
           git add .
-          git commit -m "Build $GITHUB_SHA"
 
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-
-          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)
-
-          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $AUTH" \
-            push --force origin HEAD:builds
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git commit --amend -m "Build $GITHUB_SHA" || git commit -m "Build $GITHUB_SHA"
+            git push --force
+          else
+            echo "No changes to push"
+          fi
