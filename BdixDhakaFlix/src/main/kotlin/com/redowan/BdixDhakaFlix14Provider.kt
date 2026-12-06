@@ -45,7 +45,7 @@ private data class SourcedRow(val row: Element, val origin: String)
 open class BdixDhakaFlix14Provider : MainAPI() {
 
     override var mainUrl = "http://172.16.50.14"
-    override var name = "(BDIX) DhakaFlix"
+    override var name = "DhakaFlix Master"
     override val hasMainPage = true
     override val hasDownloadSupport = true
     override val hasQuickSearch = false
@@ -117,11 +117,36 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private fun isVideo(href: String) =
         href.contains(Regex("""(?i)\.(mkv|mp4)(?:$|[?#])"""))
 
-    private fun cleanTitle(title: String) = title
-        .replace(Regex("""^\d{1,3}\.\s*"""), "")
-        .replace(Regex("""\s*\([^)]*?\d{4}.*?\).*$"""), "")
+    private fun cleanTitle(title: String): String {
+    return title
+        // Remove file extension
+        .replace(Regex("""(?i)\.(mkv|mp4|avi|mov)$"""), "")
+
+        // Remove leading numbering
+        .replace(Regex("""^\d{1,4}\s*[\.\-_]\s*"""), "")
+
+        // Remove year and everything after it in parentheses
+        .replace(Regex("""\s*[\(\[]\d{4}[\)\]].*$"""), "")
+
+        // Remove resolution and quality tags
+        .replace(Regex("""(?i)\b(480p|576p|720p|1080p|1440p|2160p|4k|8k|uhd|hdr10\+?|hdr|dv|dolby[ ._-]?vision)\b.*$"""), "")
+
+        // Remove codec and source tags
+        .replace(Regex("""(?i)\b(x264|x265|h264|h265|hevc|av1|10bit|8bit|bluray|blu[ ._-]?ray|brrip|bdrip|webrip|web[ ._-]?dl|hdtv|dvdrip)\b.*$"""), "")
+
+        // Remove audio, subtitle and release tags
+        .replace(Regex("""(?i)\b(dual[ ._-]?audio|multi[ ._-]?audio|hindi|english|japanese|korean|bangla|dubbed|subbed|esub|subtitles?|aac|ac3|dts|ddp|truehd|atmos|hdhub|yify|rarbg)\b.*$"""), "")
+
+        // Remove bracketed language/release information
+        .replace(Regex("""\s*[\[\(].*?[\]\)]"""), "")
+
+        // Normalize spaces and separators
+        .replace(Regex("""[._]+"""), " ")
+        .replace(Regex("""\s*-\s*"""), " - ")
         .replace(Regex("""\s+"""), " ")
+        .trim(' ', '-', '_', '.', '[', ']', '(', ')')
         .trim()
+}
 
     private fun nameFromUrl(url: String) =
         decode(url.trimEnd('/').substringAfterLast('/'))
