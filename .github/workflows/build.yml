@@ -2,12 +2,12 @@
 name: Build
 
 on:
-  push:
-    # branches:
-    #   - master
-    #   - main
-    paths-ignore:
-      - '*.md'
+  # push:
+  #   branches:
+  #     - master
+  #     - main
+  #   paths-ignore:
+  #     - '*.md'
   workflow_dispatch:
 
 concurrency:
