@@ -156,14 +156,12 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         for (source in sources) {
             try {
                 val document = app.get(source).document
-                val rows = document.select("tr")
     
-                val entries = rows.mapNotNull { row ->
-                    val link = row.selectFirst("td.fb-n a") ?: return@mapNotNull null
-                    val href = link.attr("abs:href").ifBlank {
-                        link.absUrl("href")
-                    }
+                val entries = document.select("tr").mapNotNull { row ->
+                    val link = row.selectFirst("td.fb-n a")
+                        ?: return@mapNotNull null
     
+                    val href = link.attr("abs:href")
                     if (href.isBlank()) return@mapNotNull null
     
                     Triple(
@@ -186,7 +184,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     
                 for ((folderRow, _, _) in yearFolders) {
                     try {
-                        val folderUrl = folderRow.selectFirst("td.fb-n a")
+                        val folderUrl = folderRow
+                            .selectFirst("td.fb-n a")
                             ?.attr("abs:href")
                             ?: continue
     
@@ -194,34 +193,37 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     
                         val yearDocument = app.get(folderUrl).document
                         allItems.addAll(yearDocument.select("tr"))
+    
                     } catch (e: Exception) {
-                        logError("Year folder error: ${e.message}")
+                        println("Year folder error: ${e.message}")
                     }
                 }
+    
             } catch (e: Exception) {
-                logError("Source error: $source : ${e.message}")
+                println("Source error: $source : ${e.message}")
             }
         }
     
-        val sortedItems = allItems.distinctBy {
-            it.selectFirst("td.fb-n a")?.attr("abs:href")
-        }.sortedByDescending {
-            it.selectFirst("td.fb-d")?.text()?.trim().orEmpty()
-        }
+        val sortedItems = allItems
+            .distinctBy {
+                it.selectFirst("td.fb-n a")?.attr("abs:href")
+            }
+            .sortedByDescending {
+                it.selectFirst("td.fb-d")?.text()?.trim().orEmpty()
+            }
     
         val pageSize = 20
         val startIndex = (page - 1) * pageSize
-        val pageItems = sortedItems.drop(startIndex).take(pageSize)
+    
+        val pageItems = sortedItems
+            .drop(startIndex)
+            .take(pageSize)
     
         val home = pageItems.mapNotNull { row ->
             try {
-                val link = row.selectFirst("td.fb-n a") ?: return@mapNotNull null
-                val href = link.attr("abs:href")
-                if (href.isBlank()) return@mapNotNull null
-    
-                getPostResult(row, href)
+                getPostResult(row)
             } catch (e: Exception) {
-                logError("Post parsing error: ${e.message}")
+                println("Post parsing error: ${e.message}")
                 null
             }
         }
