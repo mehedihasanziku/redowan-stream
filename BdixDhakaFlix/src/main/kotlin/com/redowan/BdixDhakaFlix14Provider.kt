@@ -142,6 +142,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val doc = app.get(categoryUrl).document
         val rows = doc.select("tbody > tr:gt(1)").toList()
     
+        // Detect year folders in every category.
         val yearFolderRows = rows.filter { row ->
             val name = row.selectFirst("td.fb-n > a")?.text()?.trim() ?: ""
             val isFolder = row.selectFirst("td.fb-i > img")?.attr("alt") == "folder"
@@ -154,43 +155,41 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 ?.toIntOrNull() ?: 0
         }
     
-        val allPosts = run {
+        val yearHrefs = yearFolderRows.mapNotNull {
+            it.selectFirst("td.fb-n > a")?.attr("href")
+        }.toSet()
     
-            val yearHrefs = yearFolderRows.mapNotNull {
-                it.selectFirst("td.fb-n > a")?.attr("href")
-            }.toSet()
-    
-            val directPosts = rows.filter {
-                val href = it.selectFirst("td.fb-n > a")?.attr("href")
-                href !in yearHrefs
-            }
-    
-            // Fetch all year-folder listings.
-            val yearPosts = yearFolderRows.map { row ->
-                async {
-                    val a = row.selectFirst("td.fb-n > a")
-                        ?: return@async emptyList<Element>()
-    
-                    val href = a.attr("href")
-                    val yearUrl = if (href.startsWith("http")) {
-                        href
-                    } else {
-                        mainUrl + href
-                    }
-    
-                    try {
-                        app.get(yearUrl).document
-                            .select("tbody > tr:gt(1)")
-                            .toList()
-                    } catch (e: Exception) {
-                        emptyList()
-                    }
-                }
-            }.awaitAll().flatten()
-    
-            directPosts + yearPosts
-    
+        // Keep entries that are not year folders.
+        val directPosts = rows.filter {
+            val href = it.selectFirst("td.fb-n > a")?.attr("href")
+            href !in yearHrefs
         }
+    
+        // Fetch contents of all detected year folders.
+        val yearPosts = yearFolderRows.map { row ->
+            async {
+                val a = row.selectFirst("td.fb-n > a")
+                    ?: return@async emptyList<Element>()
+    
+                val href = a.attr("href")
+                val yearUrl = if (href.startsWith("http")) {
+                    href
+                } else {
+                    mainUrl + href
+                }
+    
+                try {
+                    app.get(yearUrl).document
+                        .select("tbody > tr:gt(1)")
+                        .toList()
+                } catch (e: Exception) {
+                    emptyList()
+                }
+            }
+        }.awaitAll().flatten()
+    
+        // Combine direct entries and movies from all year folders.
+        val allPosts = directPosts + yearPosts
     
         // Sort by last modified date, newest first.
         val sortedPosts = allPosts.sortedByDescending { row ->
@@ -204,21 +203,19 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val startIndex = (page.coerceAtLeast(1) - 1) * pageSize
         val pagePosts = sortedPosts.drop(startIndex).take(pageSize)
     
-        // Process only the current page.
+        // Process current page.
         val home = pagePosts.map { post ->
             async {
                 getPostResult(post)
             }
         }.awaitAll().filterNotNull()
     
-        // Tell Cloudstream whether another page may exist.
         newHomePageResponse(
             request.name,
             home,
             pagePosts.size == pageSize
         )
     }
-
 
     private suspend fun getPostResult(post: Element): SearchResponse? = coroutineScope {
         val folderHtml = post.selectFirst("td.fb-n > a") ?: return@coroutineScope null
