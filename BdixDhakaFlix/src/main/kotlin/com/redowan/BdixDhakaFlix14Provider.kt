@@ -286,7 +286,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                             ).filter {
                                 !isFolder(it.row) && isVideo(rowHref(it.row))
                             }
-
                             if (children.isEmpty()) listOf(item) else children
                         }
                     } else {
@@ -307,16 +306,21 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     ): SearchResponse = coroutineScope {
         val metaTask = async { getExternalMetadata(title, isTv) }
         val posterTask = async { getLocalPoster(url) }
+
         val meta = metaTask.await()
+        val poster = meta.poster() ?: posterTask.await()
 
         newAnimeSearchResponse(
             title,
             url,
             if (isTv) TvType.TvSeries else TvType.Movie
         ) {
-            this.posterUrl = meta.poster() ?: posterTask.await()
+            this.posterUrl = poster
             this.score = Score.from10(meta?.voteAverage)
-            addDubStatus(dubExist = "Dual" in title, subExist = "ESub" in title)
+            addDubStatus(
+                dubExist = "Dual" in title,
+                subExist = "ESub" in title
+            )
         }
     }
 
@@ -334,7 +338,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 val quality = qualityFromText(rowName(item.row))
                     ?: item.qualityHint
                     ?: Qualities.Unknown.value
-
                 PlaybackVariant(url, quality)
             }.distinctBy {
                 it.url
@@ -358,17 +361,20 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }
 
             val metaTask = async { getExternalMetadata(title, false) }
-
-            // FIX: Do not call a suspend function inside a regular let lambda.
             val posterTask = async {
                 val firstUrl = variants.firstOrNull()?.url
                 if (firstUrl != null) getLocalPoster(firstUrl) else null
             }
 
             val meta = metaTask.await()
+            val poster = meta.poster() ?: posterTask.await()
 
-            newMovieSearchResponse(displayTitle, groupedData.toJson(), TvType.Movie) {
-                this.posterUrl = meta.poster() ?: posterTask.await()
+            newMovieSearchResponse(
+                displayTitle,
+                groupedData.toJson(),
+                TvType.Movie
+            ) {
+                this.posterUrl = poster
                 this.score = Score.from10(meta?.voteAverage)
             }
         }
@@ -522,8 +528,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                         async {
                             val name = nameFromUrl(post.href)
                             val url = resolve(originOf(base), post.href)
-                            val isTv = isTvSeries(url)
-                            getFolderSearchResponse(name, url, isTv)
+                            getFolderSearchResponse(name, url, isTvSeries(url))
                         }
                     }.awaitAll()
                 } catch (_: Exception) {
@@ -536,7 +541,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     // LOAD DETAILS
 
     override suspend fun load(url: String): LoadResponse = coroutineScope {
-        // GROUPED MOVIE DATA
         if (url.trimStart().startsWith("{")) {
             val grouped = try {
                 AppUtils.parseJson<GroupedMovieData>(url)
@@ -546,9 +550,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
             if (grouped != null && grouped.variants.isNotEmpty()) {
                 val meta = getExternalMetadata(grouped.title, false, fullDetails = true)
-
-                val poster = meta.poster()
-                    ?: getLocalPoster(grouped.variants.first().url)
+                val poster = meta.poster() ?: getLocalPoster(grouped.variants.first().url)
 
                 val qualities = grouped.variants
                     .map { it.quality }
@@ -580,7 +582,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }
         }
 
-        // DIRECT VIDEO URL
         if (isVideo(url)) {
             val raw = nameFromUrl(url)
             val cleaned = cleanTitle(raw)
@@ -734,7 +735,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // GROUPED MOVIE VERSIONS
         if (data.trimStart().startsWith("{")) {
             val grouped = try {
                 AppUtils.parseJson<GroupedMovieData>(data)
@@ -743,7 +743,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }
 
             if (grouped != null && grouped.variants.isNotEmpty()) {
-                // FIX: Use a for loop because getRows() is a suspend function.
                 for (variant in grouped.variants) {
                     val videoUrl = if (isVideo(variant.url)) {
                         variant.url
@@ -772,12 +771,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                         }
                     )
                 }
-
                 return true
             }
         }
 
-        // NORMAL SINGLE VIDEO
         val raw = nameFromUrl(data)
         val cleaned = cleanTitle(raw)
         val quality = qualityFromText(raw) ?: Qualities.Unknown.value
