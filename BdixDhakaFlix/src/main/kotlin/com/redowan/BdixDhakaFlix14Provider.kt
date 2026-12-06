@@ -263,63 +263,68 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         null
     }
 
-    private suspend fun getPostResult(
-        item: SourcedRow
-    ): SearchResponse? = coroutineScope {
+    private suspend fun getPostResult(item: SourcedRow): SearchResponse? = coroutineScope {
+    val name = rowName(item.row)
+    val href = rowHref(item.row)
 
-        val name = rowName(item.row)
-        val href = rowHref(item.row)
+    if (name.isBlank() || href.isBlank()) {
+        return@coroutineScope null
+    }
 
-        if (name.isBlank() || href.isBlank()) {
-            return@coroutineScope null
-        }
+    val url = resolve(item.origin, href)
+    val isTv = isTvSeries(url)
 
-        val url = resolve(item.origin, href)
+    // Direct movie file (expanded collection entries)
+    if (isVideo(href)) {
+        val rawTitle = name
+        val cleanedTitle = cleanTitle(rawTitle)
 
-        // Direct video files: do not request TMDb or HTML posters
-        if (isVideo(href)) {
-            return@coroutineScope newAnimeSearchResponse(
-                name,
-                url,
-                TvType.Movie
-            ) {
-                addDubStatus(
-                    dubExist = "Dual" in name,
-                    subExist = "ESub" in name
-                )
-            }
-        }
+        val meta = getExternalMetadata(cleanedTitle, false)
 
-        val isTv = isTvSeries(url)
-
-        val metaTask = async {
-            getExternalMetadata(name, isTv)
-        }
-
-        val posterTask = async {
-            getLocalPoster(url)
-        }
-
-        val meta = metaTask.await()
-
-        val poster = meta?.posterPath?.let {
+        val tmdbPoster = meta?.posterPath?.let {
             "https://image.tmdb.org/t/p/w500$it"
-        } ?: posterTask.await()
+        }
 
-        newAnimeSearchResponse(
-            name,
+        return@coroutineScope newMovieSearchResponse(
+            "$cleanedTitle | $rawTitle",
             url,
-            if (isTv) TvType.TvSeries else TvType.Movie
+            TvType.Movie
         ) {
-            this.posterUrl = poster
+            this.posterUrl = tmdbPoster
             this.score = Score.from10(meta?.voteAverage)
-
-            addDubStatus(
-                dubExist = "Dual" in name,
-                subExist = "ESub" in name
-            )
         }
     }
+
+    // Normal folder entry
+    val metaTask = async {
+        getExternalMetadata(name, isTv)
+    }
+
+    val posterTask = async {
+        getLocalPoster(url)
+    }
+
+    val meta = metaTask.await()
+
+    val tmdbPoster = meta?.posterPath?.let {
+        "https://image.tmdb.org/t/p/w500$it"
+    }
+
+    val poster = tmdbPoster ?: posterTask.await()
+
+    newAnimeSearchResponse(
+        name,
+        url,
+        if (isTv) TvType.TvSeries else TvType.Movie
+    ) {
+        this.posterUrl = poster
+        this.score = Score.from10(meta?.voteAverage)
+        addDubStatus(
+            dubExist = "Dual" in name,
+            subExist = "ESub" in name
+        )
+    }
+}
 
     override suspend fun getMainPage(
         page: Int,
