@@ -46,14 +46,19 @@ private data class PlaybackVariant(val url: String, val quality: Int)
 private data class GroupedMovieData(val title: String, val variants: List<PlaybackVariant>)
 
 // ---------- Server registry (single source of truth) ----------
-private data class Server(val origin: String, val path: String) {
-    val root: String get() = "$origin/$path"
+private data class Server(
+    val origin: String,
+    val path: String?,       // null = post to origin root (server 12 behavior)
+    val searchHref: String,  // href sent inside JSON-RPC body
+) {
+    val root: String get() = if (path == null) origin else "$origin/$path"
+    val postUrl: String get() = if (path == null) "$origin/" else "$origin/$path/"
 }
 
 private val SERVERS = listOf(
-    Server("http://172.16.50.14", "DHAKA-FLIX-14"),
-    Server("http://172.16.50.7",  "DHAKA-FLIX-7"),
-    Server("http://172.16.50.12", "DHAKA-FLIX-12"),
+    Server("http://172.16.50.14", "DHAKA-FLIX-14", "/DHAKA-FLIX-14/"),
+    Server("http://172.16.50.7",  "DHAKA-FLIX-7",  "/DHAKA-FLIX-7/"),
+    Server("http://172.16.50.12", null,            "/DHAKA-FLIX-12/"),
 )
 private val SERVER_14 = SERVERS[0]
 private val SERVER_7  = SERVERS[1]
@@ -68,6 +73,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     override val instantLinkLoading = true
     override var lang = "bn"
     override val supportedTypes = setOf(TvType.Movie, TvType.AnimeMovie, TvType.TvSeries)
+
+    // Preserved for subclass overrides
+    open val year = 2025
+    open val serverName = "DHAKA-FLIX-14"
 
     private val base14 = SERVER_14.root
     private val base7  = SERVER_7.root
@@ -231,7 +240,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     }
 
     // ---------- Search response builders ----------
-
     private suspend fun folderSearchResponse(title: String, url: String, isTv: Boolean): SearchResponse =
         coroutineScope {
             val metaTask = async { getExternalMetadata(title, isTv) }
@@ -257,6 +265,9 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             )
         }.distinctBy { it.url }.sortedByDescending { it.quality }
 
+        // Combine raw names from all variants so we catch "Dual"/"ESub" in any filename
+        val rawNames = items.joinToString(" ") { rowName(it.row) }
+
         val grouped = GroupedMovieData(title, variants)
         val metaTask = async { getExternalMetadata(title, false) }
         val posterTask = async { variants.firstOrNull()?.url?.let { getLocalPoster(it) } }
@@ -267,6 +278,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         newMovieSearchResponse(title, grouped.toJson(), TvType.Movie) {
             this.posterUrl = poster
             this.score = Score.from10(meta?.voteAverage)
+            addDubStatus(
+                dubExist = "Dual" in rawNames || "Dual" in title,
+                subExist = "ESub" in rawNames || "ESub" in title
+            )
         }
     }
 
@@ -347,9 +362,9 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         SERVERS.map { server ->
             async {
                 try {
-                    val body = """{"action":"get","search":{"href":"/${server.path}/","pattern":"$escaped","ignorecase":true}}"""
+                    val body = """{"action":"get","search":{"href":"${server.searchHref}","pattern":"$escaped","ignorecase":true}}"""
                         .toRequestBody("application/json".toMediaType())
-                    val resp = app.post("${server.origin}/", requestBody = body).text
+                    val resp = app.post(server.postUrl, requestBody = body).text
                     AppUtils.parseJson<SearchResult>(resp).search
                         .filter { it.size == null }.take(40)
                         .map { post ->
