@@ -257,31 +257,24 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private suspend fun groupedPostResult(items: List<SourcedRow>): SearchResponse? = coroutineScope {
         if (items.isEmpty()) return@coroutineScope null
         val title = cleanTitle(rowName(items.first().row))
-
+    
         val variants = items.map {
             PlaybackVariant(
                 rowUrl(it),
                 qualityFromText(rowName(it.row)) ?: it.qualityHint ?: Qualities.Unknown.value
             )
         }.distinctBy { it.url }.sortedByDescending { it.quality }
-
-        // Combine raw names from all variants so we catch "Dual"/"ESub" in any filename
-        val rawNames = items.joinToString(" ") { rowName(it.row) }
-
+    
         val grouped = GroupedMovieData(title, variants)
         val metaTask = async { getExternalMetadata(title, false) }
         val posterTask = async { variants.firstOrNull()?.url?.let { getLocalPoster(it) } }
-
+    
         val meta = metaTask.await()
         val poster = meta.poster() ?: posterTask.await()
-
+    
         newMovieSearchResponse(title, grouped.toJson(), TvType.Movie) {
             this.posterUrl = poster
             this.score = Score.from10(meta?.voteAverage)
-            addDubStatus(
-                dubExist = "Dual" in rawNames || "Dual" in title,
-                subExist = "ESub" in rawNames || "ESub" in title
-            )
         }
     }
 
