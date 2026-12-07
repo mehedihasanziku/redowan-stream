@@ -488,7 +488,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val servers = listOf(
             base14 to "DHAKA-FLIX-14",
             base7 to "DHAKA-FLIX-7",
-            tvSeriesRoot
+            "$base12/DHAKA-FLIX-12" to "DHAKA-FLIX-12"
         )
 
         val escapedQuery = query
