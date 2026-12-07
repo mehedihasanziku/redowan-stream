@@ -558,7 +558,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                     val response = app.post("$base/", requestBody = body).text
 
                     AppUtils.parseJson<SearchResult>(response).search
-                        .filter { it.size == null }
+                        .filter { it.href.endsWith("/") }
                         .take(50)
                         .mapNotNull { post ->
                             val href = post.href
