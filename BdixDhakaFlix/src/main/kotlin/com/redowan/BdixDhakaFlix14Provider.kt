@@ -356,7 +356,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             val meta = metaTask.await()
             val poster = meta.poster() ?: posterTask.await()
     
-            newMovieSearchResponse(
+            newAnimeSearchResponse(
                 title,
                 groupedData.toJson(),
                 TvType.Movie
