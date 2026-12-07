@@ -347,19 +347,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
             val groupedData = GroupedMovieData(title, variants)
 
-            val availableQualities = variants
-                .map { it.quality }
-                .filter { it != Qualities.Unknown.value }
-                .distinct()
-                .sortedDescending()
-                .map { qualityLabel(it) }
-
-            val displayTitle = if (availableQualities.isNotEmpty()) {
-                "$title [${availableQualities.joinToString(" + ")}]"
-            } else {
-                title
-            }
-
             val metaTask = async { getExternalMetadata(title, false) }
             val posterTask = async {
                 val firstUrl = variants.firstOrNull()?.url
@@ -559,23 +546,18 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                     .sortedDescending()
                     .map { qualityLabel(it) }
 
-                val displayTitle = if (qualities.isNotEmpty()) {
-                    "${grouped.title} [${qualities.joinToString(" + ")}]"
-                } else {
-                    grouped.title
-                }
-
                 return@coroutineScope newMovieLoadResponse(
-                        grouped.title,
-                        url,
-                        TvType.Movie,
-                        url
-                    ) {
+                    grouped.title,
+                    url,
+                    TvType.Movie,
+                    url
+                ) {
                     this.posterUrl = poster
                     this.backgroundPosterUrl = meta.backdrop()
                     this.plot = meta?.overview
                     this.year = meta?.releaseDate?.substringBefore("-")?.toIntOrNull()
                     this.score = Score.from10(meta?.voteAverage)
+                    this.tags = qualities
                     meta?.id?.let { addTMDbId(it.toString()) }
                     addActors(meta.actors())
                 }
@@ -762,8 +744,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
                     callback(
                         newExtractorLink(
-                            "${this.name} [${qualityLabel(quality)}]",
-                            grouped.title,
+                            this.name,
+                            qualityLabel(quality),
                             url = videoUrl,
                             type = ExtractorLinkType.VIDEO
                         ) {
