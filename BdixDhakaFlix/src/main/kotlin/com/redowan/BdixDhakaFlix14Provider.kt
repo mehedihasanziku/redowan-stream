@@ -324,14 +324,15 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     }
 
     // GROUPED MOVIE RESPONSE
-
+    
     private suspend fun getGroupedPostResult(items: List<SourcedRow>): SearchResponse? =
         coroutineScope {
             if (items.isEmpty()) return@coroutineScope null
-
+    
             val first = items.first()
-            val title = cleanTitle(rowName(first.row))
-
+            val rawName = rowName(first.row)          // ← keep raw for Dub/Sub check
+            val title = cleanTitle(rawName)           // ← cleaned for display
+    
             val variants = items.map { item ->
                 val url = resolve(item.origin, rowHref(item.row))
                 val quality = qualityFromText(rowName(item.row))
@@ -343,18 +344,18 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }.sortedByDescending {
                 it.quality
             }
-
+    
             val groupedData = GroupedMovieData(title, variants)
-
+    
             val metaTask = async { getExternalMetadata(title, false) }
             val posterTask = async {
                 val firstUrl = variants.firstOrNull()?.url
                 if (firstUrl != null) getLocalPoster(firstUrl) else null
             }
-
+    
             val meta = metaTask.await()
             val poster = meta.poster() ?: posterTask.await()
-
+    
             newMovieSearchResponse(
                 title,
                 groupedData.toJson(),
@@ -362,6 +363,17 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             ) {
                 this.posterUrl = poster
                 this.score = Score.from10(meta?.voteAverage)
+    
+                // ← NEW: check the RAW name (markers like "Dual"/"ESub" are
+                //   stripped from `title` by cleanTitle, so we can't use it)
+                addDubStatus(
+                    dubExist = "Dual" in rawName ||
+                               "Dubbed" in rawName ||
+                               "Hindi" in rawName,
+                    subExist = "ESub" in rawName ||
+                               "Subbed" in rawName ||
+                               "Subtitles" in rawName
+                )
             }
         }
 
