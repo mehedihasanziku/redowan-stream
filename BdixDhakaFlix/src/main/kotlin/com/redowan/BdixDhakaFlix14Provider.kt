@@ -1,5 +1,3 @@
-
-
 package com.redowanNewziku
 
 import com.fasterxml.jackson.annotation.JsonProperty
