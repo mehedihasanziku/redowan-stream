@@ -8,5 +8,6 @@ import android.content.Context
 class BdixDhakaFlixPlugin: Plugin() {
     override fun load(context: Context) {
         registerMainAPI(BdixDhakaFlix14Provider())
+        registerMainAPI(BdixDhakaFlixCoreProvider())
     }
 }
