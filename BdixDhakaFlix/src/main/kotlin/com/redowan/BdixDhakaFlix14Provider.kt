@@ -1,4 +1,3 @@
-
 package com.redowanNewziku
 
 import com.fasterxml.jackson.annotation.JsonProperty
@@ -44,6 +43,7 @@ private data class Server(val name: String, val root: String)
 private data class SourcedRow(val row: Element, val origin: String, val qualityHint: Int? = null)
 private data class PlaybackVariant(val url: String, val quality: Int)
 private data class GroupedMovieData(val title: String, val variants: List<PlaybackVariant>)
+private data class SearchHit(val href: String, val origin: String)
 
 open class BdixDhakaFlix14Provider : MainAPI() {
     override var mainUrl = "http://172.16.50.14"
@@ -104,7 +104,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         mainUrl
     }
 
-    // Use select().attr()/text() instead of selectFirst() to avoid Java nullable annotations.
     private fun rowName(row: Element): String = row.select("td.fb-n > a").text().trim()
     private fun rowHref(row: Element): String = row.select("td.fb-n > a").attr("href")
     private fun isFolder(row: Element): Boolean =
@@ -148,6 +147,14 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val name = rowName(item.row)
         val title = cleanTitle(name).lowercase().replace(Regex("""[^a-z0-9]"""), "")
         val year = Regex("""(?<!\d)(?:19|20)\d{2}(?!\d)""").find(name)?.value.orEmpty()
+        return "$title|$year"
+    }
+
+    private fun searchGroupKey(name: String): String {
+        val title = cleanTitle(name).lowercase()
+            .replace(Regex("""[^a-z0-9]"""), "")
+        val year = Regex("""(?<!\d)(?:19|20)\d{2}(?!\d)""")
+            .find(name)?.value.orEmpty()
         return "$title|$year"
     }
 
@@ -275,7 +282,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private suspend fun getVideoSearchResponse(name: String, url: String): SearchResponse {
         val cleaned = cleanTitle(name)
         val meta = getExternalMetadata(cleaned, false)
-        return newMovieSearchResponse("$cleaned | $name", url, TvType.Movie) {
+        return newMovieSearchResponse(cleaned, url, TvType.Movie) {
             this.posterUrl = meta.poster()
             this.score = Score.from10(meta?.voteAverage)
         }
@@ -301,6 +308,33 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             if (variants.isEmpty()) return@coroutineScope null
 
             val groupedData = GroupedMovieData(title, variants)
+            val metaTask = async { getExternalMetadata(title, false) }
+            val posterTask = async { getLocalPoster(variants.first().url) }
+            val meta = metaTask.await()
+            val poster = meta.poster() ?: posterTask.await()
+
+            newMovieSearchResponse(title, groupedData.toJson(), TvType.Movie) {
+                this.posterUrl = poster
+                this.score = Score.from10(meta?.voteAverage)
+            }
+        }
+
+    private suspend fun getGroupedSearchResult(items: List<SearchHit>): SearchResponse? =
+        coroutineScope {
+            if (items.isEmpty()) return@coroutineScope null
+
+            val variants = items.map {
+                val url = resolve(it.origin, it.href)
+                val filename = nameFromUrl(it.href)
+                PlaybackVariant(url, resolveQuality(filename))
+            }.distinctBy { it.url }
+                .sortedByDescending { it.quality }
+
+            if (variants.isEmpty()) return@coroutineScope null
+
+            val title = cleanTitle(nameFromUrl(items.first().href))
+            val groupedData = GroupedMovieData(title, variants)
+
             val metaTask = async { getExternalMetadata(title, false) }
             val posterTask = async { getLocalPoster(variants.first().url) }
             val meta = metaTask.await()
@@ -380,26 +414,50 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             .replace("\r", "\\r")
             .replace("\t", "\\t")
 
-        servers.map { server ->
+        val hits = servers.map { server ->
             async {
                 try {
                     val body = """
                         {"action":"get","search":{"href":"/${server.name}/","pattern":"$escapedQuery","ignorecase":true}}
                     """.trimIndent().toRequestBody("application/json".toMediaType())
 
-                    val response = app.post("${server.root}/", requestBody = body).text
-                    val results = AppUtils.parseJson<SearchResult>(response).search
+                    val response = app.post(
+                        "${server.root}/",
+                        requestBody = body
+                    ).text
+
+                    AppUtils.parseJson<SearchResult>(response).search
                         .filter { it.size == null || isVideo(it.href) }
                         .take(40)
-
-                    results.mapNotNull {
-                        getSearchResult(it.href, originOf(server.root))
-                    }
+                        .map { SearchHit(it.href, originOf(server.root)) }
                 } catch (_: Exception) {
                     emptyList()
                 }
             }
-        }.awaitAll().flatten().distinctBy { it.url }
+        }.awaitAll().flatten().distinctBy {
+            resolve(it.origin, it.href)
+        }
+
+        val videoHits = hits.filter { isVideo(it.href) }
+        val folderHits = hits.filter { !isVideo(it.href) }
+
+        val videoGroups = videoHits.groupBy {
+            searchGroupKey(nameFromUrl(it.href))
+        }
+
+        val videoKeys = videoGroups.keys
+
+        val groupedResults = videoGroups.values.mapNotNull { group ->
+            getGroupedSearchResult(group)
+        }
+
+        val folderResults = folderHits
+            .filter { searchGroupKey(nameFromUrl(it.href)) !in videoKeys }
+            .mapNotNull { hit ->
+                getSearchResult(hit.href, hit.origin)
+            }
+
+        (groupedResults + folderResults).distinctBy { it.url }
     }
 
     override suspend fun load(url: String): LoadResponse = coroutineScope {
@@ -438,7 +496,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             val meta = getExternalMetadata(cleaned, false, fullDetails = true)
 
             return@coroutineScope newMovieLoadResponse(
-                "$cleaned | $raw", url, TvType.Movie, url
+                cleaned, url, TvType.Movie, url
             ) {
                 this.posterUrl = meta.poster()
                 this.backgroundPosterUrl = meta.backdrop()
@@ -525,7 +583,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val cleaned = cleanTitle(raw)
 
         newMovieLoadResponse(
-            "$cleaned | $raw", url, TvType.Movie, fileLink ?: url
+            cleaned, url, TvType.Movie, fileLink ?: url
         ) {
             this.posterUrl = poster
             this.backgroundPosterUrl = meta.backdrop()
@@ -621,7 +679,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
         val raw = nameFromUrl(videoUrl)
         val cleaned = cleanTitle(raw)
-        emitVideoLink(videoUrl, resolveQuality(raw), "$cleaned | $raw", callback)
+        emitVideoLink(videoUrl, resolveQuality(raw), this.name, callback)
         return true
     }
 
