@@ -557,7 +557,11 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                     this.plot = meta?.overview
                     this.year = meta?.releaseDate?.substringBefore("-")?.toIntOrNull()
                     this.score = Score.from10(meta?.voteAverage)
-                    this.tags = qualities
+                    this.tags = if (qualities.isNotEmpty()) {
+                        listOf("Quality:") + qualities
+                    } else {
+                        emptyList()
+                    }
                     meta?.id?.let { addTMDbId(it.toString()) }
                     addActors(meta.actors())
                 }
@@ -745,7 +749,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                     callback(
                         newExtractorLink(
                             this.name,
-                            qualityLabel(quality),
+                            this.name,
                             url = videoUrl,
                             type = ExtractorLinkType.VIDEO
                         ) {
