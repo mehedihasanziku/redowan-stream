@@ -370,7 +370,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             val poster = meta.poster() ?: posterTask.await()
 
             newMovieSearchResponse(
-                displayTitle,
+                title,
                 groupedData.toJson(),
                 TvType.Movie
             ) {
@@ -566,11 +566,11 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 }
 
                 return@coroutineScope newMovieLoadResponse(
-                    displayTitle,
-                    url,
-                    TvType.Movie,
-                    url
-                ) {
+                        grouped.title,
+                        url,
+                        TvType.Movie,
+                        url
+                    ) {
                     this.posterUrl = poster
                     this.backgroundPosterUrl = meta.backdrop()
                     this.plot = meta?.overview
@@ -762,8 +762,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
                     callback(
                         newExtractorLink(
-                            this.name,
-                            qualityLabel(quality),
+                            "${this.name} [${qualityLabel(quality)}]",
+                            grouped.title,
                             url = videoUrl,
                             type = ExtractorLinkType.VIDEO
                         ) {
