@@ -328,7 +328,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 url = url,
                 method = method,
                 durationMs = System.currentTimeMillis() - started,
-                response = responseInfo(result)
+                response = "responseInfo(result)"
             )
             return result
         } catch (e: Exception) {
