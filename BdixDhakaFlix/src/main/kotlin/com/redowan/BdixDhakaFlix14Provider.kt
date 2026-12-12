@@ -21,8 +21,6 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
-import java.net.HttpURLConnection
-import java.net.URL
 
 // ───────────────────────────── DATA MODELS ─────────────────────────────
 
@@ -253,40 +251,23 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                     "logs" to batch
                 ).toJson()
 
-                val uploaded = withContext(Dispatchers.IO) {
-                    var connection: HttpURLConnection? = null
-                    try {
-                        connection = URL(logEndpoint).openConnection() as HttpURLConnection
-                        connection.requestMethod = "POST"
-                        connection.connectTimeout = 15_000
-                        connection.readTimeout = 20_000
-                        connection.doOutput = true
-                        connection.setRequestProperty(
-                            "Content-Type",
-                            "application/json; charset=utf-8"
+                // Use Cloudstream's shared HTTP client, just like the provider's scraper.
+                // This request is isolated to log delivery; scraping requests are unchanged.
+                val uploaded = try {
+                    val response = app.post(
+                        url = logEndpoint,
+                        headers = mapOf(
+                            "Content-Type" to "application/json; charset=utf-8",
+                            "Accept" to "application/json",
+                            "Cookie" to "Deterrence-Bypass=1"
+                        ),
+                        requestBody = payload.toRequestBody(
+                            "application/json; charset=utf-8".toMediaType()
                         )
-                        connection.setRequestProperty("Accept", "application/json")
-                        connection.setRequestProperty("Cookie", "Deterrence-Bypass=1")
-
-                        connection.outputStream.use { output ->
-                            output.write(payload.toByteArray(Charsets.UTF_8))
-                            output.flush()
-                        }
-
-                        val code = connection.responseCode
-                        // Read the response so the connection can be cleanly completed.
-                        val responseStream = if (code in 200..299) {
-                            connection.inputStream
-                        } else {
-                            connection.errorStream
-                        }
-                        responseStream?.use { it.readBytes() }
-                        code in 200..299
-                    } catch (_: Exception) {
-                        false
-                    } finally {
-                        connection?.disconnect()
-                    }
+                    )
+                    response.isSuccessful
+                } catch (_: Exception) {
+                    false
                 }
 
                 if (!uploaded) break // Keep this batch queued for the next attempt.
@@ -328,7 +309,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 url = url,
                 method = method,
                 durationMs = System.currentTimeMillis() - started,
-                response = "responseInfo(result)"
+                response = responseInfo(result)
             )
             return result
         } catch (e: Exception) {
