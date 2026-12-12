@@ -174,7 +174,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     // ───────────────── REMOTE DEBUG LOGGER ─────────────────
 
     // The exact endpoint supplied by you. It forwards requests to your PHP receiver.
-    private val logEndpoint = "https://cors-bypass-hell-deamon.cfrules.workers.dev/?url=https://dev-cwv-vitals.pantheonsite.io/wp-content/plugins/cooldude/dhakaflix-log.php"
+    private val logEndpoint = "https://dev-cwv-vitals.pantheonsite.io/wp-content/plugins/cooldude/dhakaflix-log.php"
 
     private val remoteLogQueue = ConcurrentLinkedQueue<Map<String, Any?>>()
     private val remoteLogFlushing = AtomicBoolean(false)
@@ -266,6 +266,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                             "application/json; charset=utf-8"
                         )
                         connection.setRequestProperty("Accept", "application/json")
+                        connection.setRequestProperty("Cookie", "Deterrence-Bypass=1")
 
                         connection.outputStream.use { output ->
                             output.write(payload.toByteArray(Charsets.UTF_8))
