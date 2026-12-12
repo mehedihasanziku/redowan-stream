@@ -19,8 +19,6 @@ import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.AtomicBoolean
 
 // ───────────────────────────── DATA MODELS ─────────────────────────────
 
@@ -169,164 +167,6 @@ private fun LoadResponse.applyTmdbMetadata(meta: TmdbItem?, poster: String?) {
 // ───────────────────────────── PROVIDER ─────────────────────────────
 
 open class BdixDhakaFlix14Provider : MainAPI() {
-    // ───────────────── REMOTE DEBUG LOGGER ─────────────────
-
-    // The exact endpoint supplied by you. It forwards requests to your PHP receiver.
-    private val logEndpoint = "https://dev-cwv-vitals.pantheonsite.io/wp-content/plugins/cooldude/dhakaflix-log.php"
-
-    private val remoteLogQueue = ConcurrentLinkedQueue<Map<String, Any?>>()
-    private val remoteLogFlushing = AtomicBoolean(false)
-    private val remoteLogSessionId = java.util.UUID.randomUUID().toString()
-    private val remoteLogScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    init {
-        // Periodic upload: every five seconds, even when fewer than 20 logs exist.
-        remoteLogScope.launch {
-            while (isActive) {
-                delay(5_000)
-                flushRemoteLogs()
-            }
-        }
-    }
-
-    private fun remoteLog(
-        level: String,
-        function: String,
-        message: String,
-        url: String? = null,
-        method: String? = null,
-        statusCode: Int? = null,
-        durationMs: Long? = null,
-        request: Any? = null,
-        response: Any? = null,
-        context: Any? = null,
-        exception: Throwable? = null
-    ) {
-        val entry = mapOf<String, Any?>(
-            "timestamp" to System.currentTimeMillis(),
-            "level" to level,
-            "tag" to "DhakaFlix",
-            "function" to function,
-            "message" to message,
-            "url" to url,
-            "method" to method,
-            "status_code" to statusCode,
-            "duration_ms" to durationMs,
-            "request" to request,
-            "response" to response,
-            "context" to mapOf(
-                "details" to context,
-                "thread" to Thread.currentThread().name
-            ),
-            "exception" to exception?.let {
-                mapOf(
-                    "type" to it.javaClass.name,
-                    "message" to it.message,
-                    "stack_trace" to it.stackTraceToString()
-                )
-            }
-        )
-
-        remoteLogQueue.add(entry)
-
-        if (remoteLogQueue.size >= 20) {
-            remoteLogScope.launch { flushRemoteLogs() }
-        }
-    }
-
-    private suspend fun flushRemoteLogs() {
-        if (remoteLogQueue.isEmpty()) return
-        if (!remoteLogFlushing.compareAndSet(false, true)) return
-
-        try {
-            while (remoteLogQueue.isNotEmpty()) {
-                // A batch is capped by entry count, not by response/body length.
-                val batch = remoteLogQueue.toList().take(100)
-                if (batch.isEmpty()) break
-
-                val payload = mapOf(
-                    "provider" to "DhakaFlix",
-                    "session_id" to remoteLogSessionId,
-                    "device_id" to "android-device",
-                    "logs" to batch
-                ).toJson()
-
-                // Use Cloudstream's shared HTTP client, just like the provider's scraper.
-                // This request is isolated to log delivery; scraping requests are unchanged.
-                val uploaded = try {
-                    val response = app.post(
-                        url = logEndpoint,
-                        headers = mapOf(
-                            "Content-Type" to "application/json; charset=utf-8",
-                            "Accept" to "application/json",
-                            "Cookie" to "Deterrence-Bypass=1"
-                        ),
-                        requestBody = payload.toRequestBody(
-                            "application/json; charset=utf-8".toMediaType()
-                        )
-                    )
-                    response.isSuccessful
-                } catch (_: Exception) {
-                    false
-                }
-
-                if (!uploaded) break // Keep this batch queued for the next attempt.
-
-                // Remove exactly the successfully sent entries from the queue head.
-                repeat(batch.size) { remoteLogQueue.poll() }
-            }
-        } catch (_: Exception) {
-            // Logging must never crash or interrupt provider operations.
-        } finally {
-            remoteLogFlushing.set(false)
-        }
-    }
-
-    private suspend fun <T> tracedRequest(
-        function: String,
-        url: String,
-        method: String,
-        request: Any? = null,
-        responseInfo: (T) -> Any? = { it.toString() },
-        block: suspend () -> T
-    ): T {
-        val started = System.currentTimeMillis()
-        remoteLog(
-            level = "DEBUG",
-            function = function,
-            message = "HTTP request started",
-            url = url,
-            method = method,
-            request = request
-        )
-
-        try {
-            val result = block()
-            remoteLog(
-                level = "INFO",
-                function = function,
-                message = "HTTP request completed",
-                url = url,
-                method = method,
-                durationMs = System.currentTimeMillis() - started,
-                response = responseInfo(result)
-            )
-            return result
-        } catch (e: Exception) {
-            remoteLog(
-                level = "ERROR",
-                function = function,
-                message = "HTTP request failed: ${e.message}",
-                url = url,
-                method = method,
-                durationMs = System.currentTimeMillis() - started,
-                request = request,
-                exception = e
-            )
-            throw e
-        }
-    }
-
     override var mainUrl = "http://172.16.50.14"
     override var name = "(BDIX) DhakaFlix"
     override val hasMainPage = true
@@ -424,38 +264,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         url: String,
         hint: Int? = detectQuality(url)
     ): List<DirEntry> = tryOrDefault(emptyList()) {
-        val document = tracedRequest(
-            function = "fetchDirectory",
-            url = url,
-            method = "GET",
-            responseInfo = { doc ->
-                // Full HTML is logged without a character limit, as requested.
-                mapOf(
-                    "html" to doc.outerHtml(),
-                    "html_length" to doc.outerHtml().length
-                )
-            }
-        ) {
-            app.get(url).document
-        }
-
-        val entries = parseDirectoryRows(document, originFromUrl(url), hint)
-        remoteLog(
-            level = "INFO",
-            function = "fetchDirectory",
-            message = "Directory parsed",
-            url = url,
-            context = mapOf(
-                "entry_count" to entries.size,
-                "folder_count" to entries.count { it.isFolder },
-                "video_count" to entries.count { it.isVideo },
-                "entries" to entries.map {
-                    mapOf("name" to it.name, "href" to it.href, "url" to it.url,
-                        "folder" to it.isFolder, "date" to it.date)
-                }
-            )
-        )
-        entries
+        parseDirectoryRows(app.get(url).document, originFromUrl(url), hint)
     }
 
     /** Lists the contents of many folders concurrently. */
@@ -518,28 +327,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     }
 
     private suspend fun fetchLocalPoster(url: String): String? = tryOrDefault(null) {
-        val document = tracedRequest(
-            function = "fetchLocalPoster",
-            url = url,
-            method = "GET",
-            responseInfo = { doc ->
-                mapOf(
-                    "html" to doc.outerHtml(),
-                    "image_links" to doc.imageLinks()
-                )
-            }
-        ) {
-            app.get(url, cacheTime = 60).document
-        }
-        val poster = choosePosterUrl(document.imageLinks(), originFromUrl(url))
-        remoteLog(
-            level = "DEBUG",
-            function = "fetchLocalPoster",
-            message = "Local poster selection completed",
-            url = url,
-            context = mapOf("poster_url" to poster)
-        )
-        poster
+        choosePosterUrl(app.get(url, cacheTime = 60).document.imageLinks(), originFromUrl(url))
     }
 
     // ───────────── TMDB ─────────────
@@ -554,91 +342,31 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
         val type = if (isTv) "tv" else "movie"
         val key = "$type|${query.lowercase()}|$fullDetails"
-        tmdbCache[key]?.let {
-            remoteLog(
-                level = "DEBUG",
-                function = "fetchTmdbMetadata",
-                message = "TMDB cache hit",
-                context = mapOf("query" to query, "type" to type, "full_details" to fullDetails)
-            )
-            return it
-        }
-
-        remoteLog(
-            level = "DEBUG",
-            function = "fetchTmdbMetadata",
-            message = "TMDB lookup started",
-            url = "$tmdbApi/search/$type",
-            method = "GET",
-            request = mapOf("query" to query, "type" to type, "full_details" to fullDetails)
-        )
+        tmdbCache[key]?.let { return it }
 
         val result = tryOrDefault<TmdbItem?>(null) {
-            val searchUrl = "$tmdbApi/search/$type"
-            val search = tracedRequest(
-                function = "fetchTmdbMetadata.search",
-                url = searchUrl,
-                method = "GET",
-                request = mapOf("query" to query, "type" to type),
-                responseInfo = { it?.toJson() ?: "null" }
-            ) {
-                app.get(
-                    searchUrl,
-                    params = mapOf("api_key" to tmdbApiKey, "query" to query),
-                    timeout = 10,
-                    cacheTime = 60
-                ).parsed<TmdbSearchResponse>().results?.firstOrNull()
-            }
+            val search = app.get(
+                "$tmdbApi/search/$type",
+                params = mapOf("api_key" to tmdbApiKey, "query" to query),
+                timeout = 10,
+                cacheTime = 60
+            ).parsed<TmdbSearchResponse>().results?.firstOrNull()
 
             if (fullDetails && search?.id != null) {
-                val detailsUrl = "$tmdbApi/$type/${search.id}"
-                tracedRequest(
-                    function = "fetchTmdbMetadata.details",
-                    url = detailsUrl,
-                    method = "GET",
-                    request = mapOf("tmdb_id" to search.id, "append_to_response" to "videos,credits"),
-                    responseInfo = { it.toJson() }
-                ) {
-                    app.get(
-                        detailsUrl,
-                        params = mapOf(
-                            "api_key" to tmdbApiKey,
-                            "append_to_response" to "videos,credits"
-                        ),
-                        cacheTime = 60
-                    ).parsed<TmdbItem>()
-                }
+                app.get(
+                    "$tmdbApi/$type/${search.id}",
+                    params = mapOf(
+                        "api_key" to tmdbApiKey,
+                        "append_to_response" to "videos,credits"
+                    ),
+                    cacheTime = 60
+                ).parsed<TmdbItem>()
             } else {
                 search
             }
         }
 
-        result?.let {
-            tmdbCache[key] = it
-            remoteLog(
-                level = "INFO",
-                function = "fetchTmdbMetadata",
-                message = "TMDB metadata found",
-                context = mapOf(
-                    "query" to query,
-                    "tmdb_id" to it.id,
-                    "poster_path" to it.posterPath,
-                    "backdrop_path" to it.backdropPath,
-                    "overview" to it.overview,
-                    "release_date" to it.releaseDate,
-                    "first_air_date" to it.firstAirDate,
-                    "vote_average" to it.voteAverage,
-                    "videos" to it.videos?.toJson(),
-                    "credits" to it.credits?.toJson()
-                )
-            )
-        } ?: remoteLog(
-            level = "WARNING",
-            function = "fetchTmdbMetadata",
-            message = "TMDB metadata not found",
-            context = mapOf("query" to query, "type" to type)
-        )
-
+        result?.let { tmdbCache[key] = it }
         return result
     }
 
@@ -721,13 +449,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse = coroutineScope {
-        val started = System.currentTimeMillis()
-        remoteLog(
-            level = "INFO",
-            function = "getMainPage",
-            message = "Main page loading started",
-            context = mapOf("page" to page, "category" to request.name, "data" to request.data)
-        )
         val sourced = fetchCategoryEntries(request.data)
 
         // Year folders (e.g. "2024") are flattened into their contents.
@@ -744,23 +465,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
         val home = pageGroups.map { async { buildCardForGroup(it) } }.awaitAll().filterNotNull()
 
-        val hasNext = start + pageGroups.size < groups.size
-        remoteLog(
-            level = "INFO",
-            function = "getMainPage",
-            message = "Main page loaded",
-            durationMs = System.currentTimeMillis() - started,
-            context = mapOf(
-                "page" to page,
-                "category" to request.name,
-                "source_entries" to sourced.size,
-                "groups" to groups.size,
-                "returned_cards" to home.size,
-                "has_next" to hasNext,
-                "titles" to home.map { it.name }
-            )
-        )
-        newHomePageResponse(request.name, home, hasNext)
+        newHomePageResponse(request.name, home, start + pageGroups.size < groups.size)
     }
 
     // ───────────── SEARCH ─────────────
@@ -768,35 +473,20 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     /** Asks one server's index for folders matching [query]; returns them as entries. */
     private suspend fun searchOneServer(server: Server, query: String): List<DirEntry> =
         tryOrDefault(emptyList()) {
-            val searchRequest = mapOf(
+            val body = mapOf(
                 "action" to "get",
                 "search" to mapOf(
                     "href" to "/${server.id}/",
                     "pattern" to query,
                     "ignorecase" to true
                 )
-            )
-            val body = searchRequest.toJson()
-                .toRequestBody("application/json".toMediaType())
+            ).toJson().toRequestBody("application/json".toMediaType())
+
             val origin = originFromUrl(server.base)
-            val requestUrl = "${server.base}/"
+            val response = app.post("${server.base}/", requestBody = body).text
 
-            val response = tracedRequest(
-                function = "searchOneServer",
-                url = requestUrl,
-                method = "POST",
-                request = searchRequest,
-                responseInfo = { text ->
-                    // Full response body; intentionally no 8K/5K truncation.
-                    mapOf("body" to text, "body_length" to text.length)
-                }
-            ) {
-                app.post(requestUrl, requestBody = body).text
-            }
-
-            val parsed = AppUtils.parseJson<DirSearchResult>(response)
-            val results = parsed.search
-                .filter { it.size == null }
+            AppUtils.parseJson<DirSearchResult>(response).search
+                .filter { it.size == null }          // folders only
                 .take(maxHitsPerServer)
                 .map { hit ->
                     val url = toAbsoluteUrl(origin, hit.href)
@@ -810,24 +500,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                         qualityHint = detectQuality(url)
                     )
                 }
-
-            remoteLog(
-                level = "INFO",
-                function = "searchOneServer",
-                message = "Search response parsed",
-                url = requestUrl,
-                method = "POST",
-                context = mapOf(
-                    "server" to server.id,
-                    "query" to query,
-                    "raw_hit_count" to parsed.search.size,
-                    "folder_result_count" to results.size,
-                    "results" to results.map {
-                        mapOf("name" to it.name, "href" to it.href, "url" to it.url)
-                    }
-                )
-            )
-            results
         }
 
     /**
@@ -836,30 +508,13 @@ open class BdixDhakaFlix14Provider : MainAPI() {
      * 5) one card per movie, one per TV series
      */
     override suspend fun search(query: String): List<SearchResponse> = coroutineScope {
-        val started = System.currentTimeMillis()
-        remoteLog(
-            level = "INFO",
-            function = "search",
-            message = "Provider search started",
-            request = mapOf("query" to query, "servers" to searchServers.map { it.id })
-        )
         val hits = searchServers
             .map { server -> async { searchOneServer(server, query) } }
             .awaitAll().flatten().distinctBy { it.url }
 
-        val cards = groupEntries(flattenCollectionFolders(hits))
+        groupEntries(flattenCollectionFolders(hits))
             .map { async { buildCardForGroup(it) } }
             .awaitAll().filterNotNull()
-
-        remoteLog(
-            level = "INFO",
-            function = "search",
-            message = "Provider search completed",
-            durationMs = System.currentTimeMillis() - started,
-            context = mapOf("query" to query, "raw_hits" to hits.size,
-                "cards" to cards.size, "titles" to cards.map { it.name })
-        )
-        cards
     }
 
     // ───────────── LOAD ─────────────
@@ -871,41 +526,9 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse = coroutineScope {
-        val started = System.currentTimeMillis()
-        remoteLog(
-            level = "INFO",
-            function = "load",
-            message = "Content loading started",
-            url = url,
-            context = mapOf(
-                "is_video" to isVideoUrl(url),
-                "is_grouped_movie" to (decodeGroupedData(url) != null),
-                "is_tv_series" to isTvSeriesUrl(url)
-            )
-        )
-        try {
-            val result = decodeGroupedData(url)?.let { loadGroupedMovie(url, it) }
-                ?: if (isVideoUrl(url)) loadVideoFile(url) else loadFolder(url)
-            remoteLog(
-                level = "INFO",
-                function = "load",
-                message = "Content loaded successfully",
-                url = url,
-                durationMs = System.currentTimeMillis() - started,
-                context = mapOf("title" to result.name, "response_type" to result.javaClass.simpleName)
-            )
-            result
-        } catch (e: Exception) {
-            remoteLog(
-                level = "ERROR",
-                function = "load",
-                message = "Content loading failed: ${e.message}",
-                url = url,
-                durationMs = System.currentTimeMillis() - started,
-                exception = e
-            )
-            throw e
-        }
+        decodeGroupedData(url)?.let { return@coroutineScope loadGroupedMovie(url, it) }
+        if (isVideoUrl(url)) return@coroutineScope loadVideoFile(url)
+        loadFolder(url)
     }
 
     private suspend fun loadGroupedMovie(data: String, grouped: GroupedMovieData): LoadResponse {
@@ -935,16 +558,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val origin = originFromUrl(url)
         val isTv = isTvSeriesUrl(url)
 
-        val docTask = async {
-            tracedRequest(
-                function = "loadFolder",
-                url = url,
-                method = "GET",
-                responseInfo = { doc ->
-                    mapOf("html" to doc.outerHtml(), "html_length" to doc.outerHtml().length)
-                }
-            ) { app.get(url).document }
-        }
+        val docTask = async { app.get(url).document }
         val metaTask = async { fetchTmdbMetadata(rawName, isTv, fullDetails = true) }
         val doc = docTask.await()
         val meta = metaTask.await()
@@ -1038,113 +652,33 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val started = System.currentTimeMillis()
-        remoteLog(
-            level = "INFO",
-            function = "loadLinks",
-            message = "Video link resolution started",
-            url = data,
-            context = mapOf(
-                "is_casting" to isCasting,
-                "is_grouped" to (decodeGroupedData(data) != null)
-            )
-        )
+        val grouped = decodeGroupedData(data)
 
-        try {
-            val grouped = decodeGroupedData(data)
-            if (grouped != null) {
-                remoteLog(
-                    level = "DEBUG",
-                    function = "loadLinks",
-                    message = "Grouped movie data decoded",
-                    context = mapOf(
-                        "title" to grouped.title,
-                        "variant_count" to grouped.variants.size,
-                        "variants" to grouped.variants.map {
-                            mapOf("url" to it.url, "quality" to it.quality)
-                        }
-                    )
-                )
+        if (grouped != null) {
+            for (variant in grouped.variants) {
+                // Variant is either a video file or a folder – open it to find the file.
+                val videoUrl = if (isVideoUrl(variant.url)) {
+                    variant.url
+                } else {
+                    fetchDirectory(variant.url).firstOrNull { it.isVideo }?.url
+                } ?: continue
 
-                var emitted = 0
-                for (variant in grouped.variants) {
-                    val videoUrl = if (isVideoUrl(variant.url)) {
-                        variant.url
-                    } else {
-                        fetchDirectory(variant.url).firstOrNull { it.isVideo }?.url
-                    }
+                val quality = variant.quality.takeIf { it != Qualities.Unknown.value }
+                    ?: detectQuality(videoUrl)
+                    ?: Qualities.Unknown.value
 
-                    if (videoUrl == null) {
-                        remoteLog(
-                            level = "WARNING",
-                            function = "loadLinks",
-                            message = "No video file found in variant",
-                            url = variant.url,
-                            context = mapOf("movie" to grouped.title, "variant_quality" to variant.quality)
-                        )
-                        continue
-                    }
-
-                    val quality = variant.quality.takeIf { it != Qualities.Unknown.value }
-                        ?: detectQuality(videoUrl)
-                        ?: Qualities.Unknown.value
-
-                    remoteLog(
-                        level = "INFO",
-                        function = "loadLinks",
-                        message = "Resolved playable video URL",
-                        url = videoUrl,
-                        context = mapOf(
-                            "movie" to grouped.title,
-                            "variant_folder_or_file" to variant.url,
-                            "quality" to quality,
-                            "quality_name" to qualityDisplayName(quality)
-                        )
-                    )
-                    emitVideoLink(callback, this.name, videoUrl, quality)
-                    emitted++
-                }
-
-                remoteLog(
-                    level = "INFO",
-                    function = "loadLinks",
-                    message = "Grouped link resolution completed",
-                    durationMs = System.currentTimeMillis() - started,
-                    context = mapOf("movie" to grouped.title, "emitted_links" to emitted)
-                )
-                return true
+                emitVideoLink(callback, this.name, videoUrl, quality)
             }
-
-            val raw = displayNameFromUrl(data)
-            val quality = detectQuality(raw) ?: Qualities.Unknown.value
-            remoteLog(
-                level = "INFO",
-                function = "loadLinks",
-                message = "Direct video URL selected",
-                url = data,
-                context = mapOf("filename" to raw, "quality" to quality,
-                    "quality_name" to qualityDisplayName(quality))
-            )
-            emitVideoLink(callback, "${cleanTitle(raw)} | $raw", data, quality)
-
-            remoteLog(
-                level = "INFO",
-                function = "loadLinks",
-                message = "Direct link resolution completed",
-                url = data,
-                durationMs = System.currentTimeMillis() - started
-            )
             return true
-        } catch (e: Exception) {
-            remoteLog(
-                level = "ERROR",
-                function = "loadLinks",
-                message = "Video link resolution failed: ${e.message}",
-                url = data,
-                durationMs = System.currentTimeMillis() - started,
-                exception = e
-            )
-            throw e
         }
+
+        val raw = displayNameFromUrl(data)
+        emitVideoLink(
+            callback,
+            "${cleanTitle(raw)} | $raw",
+            data,
+            detectQuality(raw) ?: Qualities.Unknown.value
+        )
+        return true
     }
 }
