@@ -598,7 +598,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 url = searchUrl,
                 method = "GET",
                 request = mapOf("query" to query, "type" to type),
-                responseInfo = { it.toJson() }
+                responseInfo = { it?.toJson() ?: "null" }
             ) {
                 app.get(
                     searchUrl,
