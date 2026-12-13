@@ -66,8 +66,7 @@ private data class DirEntry(
     val isFolder: Boolean,
     val date: String,
     val origin: String,
-    val qualityHint: Int? = null,
-    val sortDate: String = date          // ← new: date used for sorting (defaults to folder's)
+    val qualityHint: Int? = null
 ) {
     val isVideo: Boolean get() = Patterns.video.containsMatchIn(href)
 }
@@ -186,7 +185,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private val tmdbApi = "https://api.themoviedb.org/3"
     private val pageSize = 20
     private val maxHitsPerServer = 40
-    private val folderCacheTime = 3600          // ← new: share folder doc between poster + date-enrich
 
     private val searchServers = listOf(
         Server(base14, "DHAKA-FLIX-14"),
@@ -258,11 +256,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         url: String,
         hint: Int? = detectQuality(url)
     ): List<DirEntry> = tryOrDefault(emptyList()) {
-        parseDirectoryRows(
-            app.get(url, cacheTime = folderCacheTime).document,   // ← shared cache
-            originFromUrl(url),
-            hint
-        )
+        parseDirectoryRows(app.get(url).document, originFromUrl(url), hint)
     }
 
     private suspend fun fetchAllChildren(folders: List<DirEntry>): List<DirEntry> = coroutineScope {
@@ -284,16 +278,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     }
 
-    // ── ★ Enrichment: attach the newest video-row date to each folder entry ──
-    // Only `.isVideo` children are consulted, so poster / subtitle updates
-    // never change the sort key.
-    private fun videoRowSortDate(children: List<DirEntry>): String? =
-        children.asSequence()
-            .filter { !it.isFolder && it.isVideo }
-            .map { it.date }
-            .filter { it.isNotBlank() }
-            .maxOrNull()
-
     private suspend fun flattenCollectionFolders(entries: List<DirEntry>): List<DirEntry> =
         coroutineScope {
             entries.map { entry ->
@@ -302,13 +286,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                         fetchDirectory(entry.url, entry.qualityHint)
                             .filter { !it.isFolder && it.isVideo }
                             .ifEmpty { listOf(entry) }
-                    } else if (entry.isFolder) {
-                        // val videoDate = videoRowSortDate(fetchDirectory(entry.url, entry.qualityHint))
-                        // if (videoDate != null) listOf(entry.copy(sortDate = videoDate))
-                        // else 
-                        listOf(entry)
                     } else {
-                        // already a video file: its own date is the right sort key
                         listOf(entry)
                     }
                 }
@@ -337,7 +315,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private suspend fun fetchLocalPoster(url: String): String? = tryOrDefault(null) {
         val folderUrl = if (isVideoUrl(url)) url.substringBeforeLast('/', url) + "/" else url
         choosePosterUrl(
-            app.get(folderUrl, cacheTime = folderCacheTime).document.imageLinks(),   // ← shared cache
+            app.get(folderUrl, cacheTime = 60).document.imageLinks(),
             originFromUrl(folderUrl)
         )
     }
@@ -483,9 +461,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
         val allPosts = (directPosts + fetchAllChildren(yearFolders)).distinctBy { it.url }
 
-        // ★ sort by the video-file date (poster updates no longer reorder)
         val groups = groupEntries(flattenCollectionFolders(allPosts))
-            .sortedByDescending { group -> group.maxOfOrNull { it.sortDate }.orEmpty() }
+            .sortedByDescending { group -> group.maxOfOrNull { it.date }.orEmpty() }
 
         val start = (page.coerceAtLeast(1) - 1) * pageSize
         val pageGroups = groups.drop(start).take(pageSize)
@@ -582,7 +559,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val isTv = isTvSeriesUrl(url)
         val cleaned = cleanTitle(rawName)
 
-        val docTask = async { app.get(url, cacheTime = folderCacheTime).document }
+        val docTask = async { app.get(url).document }
         val metaTask = async { fetchTmdbMetadata(cleaned, isTv, fullDetails = true) }
         val doc = docTask.await()
         val meta = metaTask.await()
