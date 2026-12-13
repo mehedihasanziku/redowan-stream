@@ -156,7 +156,7 @@ private fun TmdbItem?.actors() = this?.credits?.cast?.map {
 /** Fills every LoadResponse field that comes from TMDB / local poster. */
 private fun LoadResponse.applyTmdbMetadata(meta: TmdbItem?, poster: String?) {
     this.posterUrl = poster
-    this.backgroundPosterUrl = meta.backdrop()
+    this.backgroundPosterUrl = poster ?: meta.backdrop()
     this.plot = meta?.overview
     this.year = yearFromDate(meta?.firstAirDate ?: meta?.releaseDate)
     this.score = Score.from10(meta?.voteAverage)
