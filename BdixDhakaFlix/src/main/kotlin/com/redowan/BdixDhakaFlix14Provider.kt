@@ -138,7 +138,13 @@ private fun qualityDisplayName(quality: Int): String = Qualities.getStringByIntF
 
 private fun yearFromDate(date: String?): Int? = date?.substringBefore("-")?.toIntOrNull()
 
-private fun yearFromName(raw: String): String? = Patterns.yearInName.find(raw)?.value
+/** Extract year from any name (raw or cleaned) using a robust fallback chain. */
+private fun yearFromName(raw: String): String? {
+    Patterns.yearInName.find(raw)?.value?.let { return it }
+    Regex("""[\(\[]\s*((?:19|20)\d{2})\s*[\)\]]""").find(raw)?.groupValues?.getOrNull(1)?.let { return it }
+    Regex("""\b((?:19|20)\d{2})\b""").find(raw)?.groupValues?.getOrNull(1)?.let { return it }
+    return null
+}
 
 // ── TMDB mapping helpers
 
@@ -333,7 +339,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         )
     }
 
-    // ───────────── TMDB (year-filtered search) ─────────────
+    // ───────────── TMDB ─────────────
 
     private suspend fun fetchTmdbMetadata(
         rawName: String,
@@ -343,15 +349,23 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val query = cleanTitle(rawName)
         if (query.isBlank()) return null
 
+        val year = yearFromName(rawName) ?: yearFromName(query)
         val type = if (isTv) "tv" else "movie"
-        val year = yearFromName(rawName)
         val key = "$type|${query.lowercase()}|$year|$fullDetails"
         tmdbCache[key]?.let { return it }
 
         val result = tryOrDefault<TmdbItem?>(null) {
+            val params = mutableMapOf(
+                "api_key" to tmdbApiKey,
+                "query" to query
+            )
+            if (!isTv && year != null) {
+                params["primary_release_year"] = year
+            }
+
             val candidates = app.get(
                 "$tmdbApi/search/$type",
-                params = mapOf("api_key" to tmdbApiKey, "query" to query),
+                params = params,
                 timeout = 10,
                 cacheTime = 60
             ).parsed<TmdbSearchResponse>().results.orEmpty()
@@ -419,7 +433,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             val posterSource = variants.firstOrNull { !isVideoUrl(it.url) }?.url
                 ?: variants.first().url
 
-            val metaTask = async { fetchTmdbMetadata(title, false) }
+            val metaTask = async { fetchTmdbMetadata(rawName, false) }
             val posterTask = async { fetchLocalPoster(posterSource) }
             val meta = metaTask.await()
             val poster = posterTask.await() ?: meta.poster()
@@ -441,7 +455,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
         if (item.isVideo) {
             val cleaned = cleanTitle(item.name)
-            val meta = fetchTmdbMetadata(cleaned, false)
+            val meta = fetchTmdbMetadata(item.name, false)   // raw name → year available
             return newMovieSearchResponse("$cleaned | ${item.name}", item.url, TvType.Movie) {
                 this.posterUrl = meta.poster()
                 this.score = Score.from10(meta?.voteAverage)
@@ -539,7 +553,9 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     }
 
     private suspend fun loadGroupedMovie(data: String, grouped: GroupedMovieData): LoadResponse {
-        val meta = fetchTmdbMetadata(grouped.title, false, fullDetails = true)
+        // Recover raw name (with year) from the first variant's URL
+        val rawName = displayNameFromUrl(grouped.variants.first().url)
+        val meta = fetchTmdbMetadata(rawName, false, fullDetails = true)
         val localPoster = fetchLocalPoster(grouped.variants.first().url)
         val poster = localPoster ?: meta.poster()
 
