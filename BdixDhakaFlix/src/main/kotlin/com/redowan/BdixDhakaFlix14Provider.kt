@@ -186,7 +186,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private val tmdbApi = "https://api.themoviedb.org/3"
     private val pageSize = 20
     private val maxHitsPerServer = 40
-    private val folderCacheTime = 3600L          // ← new: share folder doc between poster + date-enrich
+    private val folderCacheTime = 3600          // ← new: share folder doc between poster + date-enrich
 
     private val searchServers = listOf(
         Server(base14, "DHAKA-FLIX-14"),
