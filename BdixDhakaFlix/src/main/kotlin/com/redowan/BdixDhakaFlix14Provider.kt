@@ -326,8 +326,13 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         return best?.let { toAbsoluteUrl(origin, it) }
     }
 
+    /** If given a video file URL, walks up to its parent folder before scanning for images. */
     private suspend fun fetchLocalPoster(url: String): String? = tryOrDefault(null) {
-        choosePosterUrl(app.get(url, cacheTime = 60).document.imageLinks(), originFromUrl(url))
+        val folderUrl = if (isVideoUrl(url)) url.substringBeforeLast('/', url) + "/" else url
+        choosePosterUrl(
+            app.get(folderUrl, cacheTime = 60).document.imageLinks(),
+            originFromUrl(folderUrl)
+        )
     }
 
     // ───────────── TMDB ─────────────
@@ -381,7 +386,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val metaTask = async { fetchTmdbMetadata(title, isTv) }
         val posterTask = async { fetchLocalPoster(url) }
         val meta = metaTask.await()
-        val poster = meta.poster() ?: posterTask.await()
+        val poster = posterTask.await() ?: meta.poster()
 
         newAnimeSearchResponse(title, url, if (isTv) TvType.TvSeries else TvType.Movie) {
             this.posterUrl = poster
@@ -405,10 +410,14 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 )
             }.distinctBy { it.url }.sortedByDescending { it.quality }
 
+            // Prefer a folder variant for the local poster lookup.
+            val posterSource = variants.firstOrNull { !isVideoUrl(it.url) }?.url
+                ?: variants.first().url
+
             val metaTask = async { fetchTmdbMetadata(title, false) }
-            val posterTask = async { fetchLocalPoster(variants.first().url) }
+            val posterTask = async { fetchLocalPoster(posterSource) }
             val meta = metaTask.await()
-            val poster = meta.poster() ?: posterTask.await()
+            val poster = posterTask.await() ?: meta.poster()
 
             newAnimeSearchResponse(
                 title,
@@ -533,7 +542,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     private suspend fun loadGroupedMovie(data: String, grouped: GroupedMovieData): LoadResponse {
         val meta = fetchTmdbMetadata(grouped.title, false, fullDetails = true)
-        val poster = meta.poster() ?: fetchLocalPoster(grouped.variants.first().url)
+        val localPoster = fetchLocalPoster(grouped.variants.first().url)
+        val poster = localPoster ?: meta.poster()
 
         val qualities = grouped.variants
             .map { it.quality }
@@ -563,7 +573,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val doc = docTask.await()
         val meta = metaTask.await()
 
-        val poster = meta.poster() ?: choosePosterUrl(doc.imageLinks(), origin)
+        val localPoster = choosePosterUrl(doc.imageLinks(), origin)
+        val poster = localPoster ?: meta.poster()
         val rows = parseDirectoryRows(doc, origin, null)
 
         if (isTv) loadTvSeries(url, rawName, rows, meta, poster)
