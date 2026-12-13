@@ -42,7 +42,6 @@ data class TmdbCast(
     @JsonProperty("profile_path") val profilePath: String?
 )
 
-/** Response of the server-side directory search API. */
 data class DirSearchResult(val search: List<DirSearchHit>)
 
 data class DirSearchHit(
@@ -53,16 +52,13 @@ data class DirSearchHit(
     val time: Long
 )
 
-/** One playable source (a video file or a folder containing one) at a given quality. */
 data class PlaybackVariant(val url: String, val quality: Int)
 
-/** Serialized into the "url" of a grouped movie card (all qualities of one movie). */
 data class GroupedMovieData(
     val title: String,
     val variants: List<PlaybackVariant>
 )
 
-/** One directory row / search hit, parsed once and reused everywhere. */
 private data class DirEntry(
     val name: String,
     val href: String,
@@ -88,11 +84,10 @@ private object Patterns {
     val season = Regex("""(?i)(?:season|s)\s*0*(\d+)""")
     val nonAlnum = Regex("""[^a-z0-9]""")
 
-    /** Applied in order; order matters. */
     val titleRules: List<Pair<Regex, String>> = listOf(
         Regex("""(?i)\.(mkv|mp4|avi|mov)$""") to "",
         Regex("""^\d{1,4}\s*[\.\-_]\s*""") to "",
-        Regex("""\s*[\(\[]\d{4}[\)\]].*$""") to "",
+        Regex("""\s*[\(\[]((?:19|20)\d{2})[\)\]].*$""") to " | Y:$1",
         Regex("""(?i)\b(480p|576p|720p|1080p|1440p|2160p|4k|8k|uhd|hdr10\+?|hdr|dv|dolby[ ._-]?vision)\b.*$""") to "",
         Regex("""(?i)\b(x264|x265|h264|h265|hevc|av1|10bit|8bit|bluray|blu[ ._-]?ray|brrip|bdrip|webrip|web[ ._-]?dl|hdtv|dvdrip)\b.*$""") to "",
         Regex("""(?i)\b(dual[ ._-]?audio|multi[ ._-]?audio|hindi|english|japanese|korean|bangla|dubbed|subbed|esub|subtitles?|aac|ac3|dts|ddp|truehd|atmos|hdhub|yify|rarbg)\b.*$""") to "",
@@ -115,7 +110,6 @@ private fun cleanTitle(title: String): String {
 private fun hasDubMarker(raw: String) = Patterns.dubMarkers.any { it in raw }
 private fun hasSubMarker(raw: String) = Patterns.subMarkers.any { it in raw }
 
-/** Runs [block]; returns [fallback] on any error except coroutine cancellation. */
 private inline fun <T> tryOrDefault(fallback: T, block: () -> T): T = try {
     block()
 } catch (e: CancellationException) {
@@ -138,13 +132,11 @@ private fun qualityDisplayName(quality: Int): String = Qualities.getStringByIntF
 
 private fun yearFromDate(date: String?): Int? = date?.substringBefore("-")?.toIntOrNull()
 
-/** Extract year from any name (raw or cleaned) using a robust fallback chain. */
-private fun yearFromName(raw: String): String? {
-    Patterns.yearInName.find(raw)?.value?.let { return it }
-    Regex("""[\(\[]\s*((?:19|20)\d{2})\s*[\)\]]""").find(raw)?.groupValues?.getOrNull(1)?.let { return it }
-    Regex("""\b((?:19|20)\d{2})\b""").find(raw)?.groupValues?.getOrNull(1)?.let { return it }
-    return null
-}
+private fun yearFromName(cleaned: String): String? =
+    Regex("""Y:((?:19|20)\d{2})""").find(cleaned)?.groupValues?.getOrNull(1)
+
+private fun queryFromCleanTitle(cleaned: String): String =
+    cleaned.replace(Regex("""\s*\|?\s*Y:(?:19|20)\d{2}\s*$"""), "").trim()
 
 // ── TMDB mapping helpers
 
@@ -157,7 +149,6 @@ private fun TmdbItem?.actors() = this?.credits?.cast?.take(3)?.map {
     )
 }
 
-/** Fills every LoadResponse field that comes from TMDB / local poster. */
 private fun LoadResponse.applyTmdbMetadata(meta: TmdbItem?, poster: String?) {
     this.posterUrl = poster
     this.backgroundPosterUrl = poster ?: meta.backdrop()
@@ -184,8 +175,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     open val year = 2025
     open val serverName = "DHAKA-FLIX-14"
 
-    // ── Servers & config
-
     private val base14 = "$mainUrl/DHAKA-FLIX-14"
     private val base7 = "http://172.16.50.7/DHAKA-FLIX-7"
     private val base12 = "http://172.16.50.12"
@@ -203,7 +192,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         Server("$base12/DHAKA-FLIX-12", "DHAKA-FLIX-12")
     )
 
-    /** In-memory TMDB cache (successful lookups only). */
     private val tmdbCache = ConcurrentHashMap<String, TmdbItem>()
 
     override val mainPage = mainPageOf(
@@ -236,10 +224,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         tvSeriesKeywords.any { decoded.contains(it, true) }
     }
 
-    /** Same title + same year ⇒ same movie (different qualities / folders / servers). */
     private fun movieGroupKey(entry: DirEntry): String {
-        val title = cleanTitle(entry.name).lowercase().replace(Patterns.nonAlnum, "")
-        val year = Patterns.yearInName.find(entry.name)?.value.orEmpty()
+        val cleaned = cleanTitle(entry.name)
+        val title = queryFromCleanTitle(cleaned).lowercase().replace(Patterns.nonAlnum, "")
+        val year = yearFromName(cleaned).orEmpty()
         return "$title|$year"
     }
 
@@ -271,7 +259,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         parseDirectoryRows(app.get(url).document, originFromUrl(url), hint)
     }
 
-    /** Lists the contents of many folders concurrently. */
     private suspend fun fetchAllChildren(folders: List<DirEntry>): List<DirEntry> = coroutineScope {
         folders.map { async { fetchDirectory(it.url, it.qualityHint) } }.awaitAll().flatten()
     }
@@ -291,7 +278,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     }
 
-    /** Collection folders are replaced by the video files they contain. */
     private suspend fun flattenCollectionFolders(entries: List<DirEntry>): List<DirEntry> =
         coroutineScope {
             entries.map { entry ->
@@ -307,17 +293,13 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }.awaitAll().flatten().distinctBy { it.url }
         }
 
-    /**
-     * Shared by main page AND search: TV entries stay individual,
-     * movies are merged by title+year so every quality shows as ONE card.
-     */
     private fun groupEntries(entries: List<DirEntry>): List<List<DirEntry>> =
         entries
             .groupBy { if (isTvSeriesUrl(it.url)) "TV:${it.url}" else "MOVIE:${movieGroupKey(it)}" }
             .values
             .map { group -> group.distinctBy { it.url } }
 
-    // ───────────── POSTERS (unchanged) ─────────────
+    // ───────────── POSTERS ─────────────
 
     private fun Document.imageLinks(): List<String> =
         select("td.fb-n > a").map { it.attr("href") }.filter { Patterns.image.containsMatchIn(it) }
@@ -330,7 +312,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         return best?.let { toAbsoluteUrl(origin, it) }
     }
 
-    /** If given a video file URL, walks up to its parent folder before scanning for images. */
     private suspend fun fetchLocalPoster(url: String): String? = tryOrDefault(null) {
         val folderUrl = if (isVideoUrl(url)) url.substringBeforeLast('/', url) + "/" else url
         choosePosterUrl(
@@ -339,17 +320,17 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         )
     }
 
-    // ───────────── TMDB ─────────────
+    // ───────────── TMDB (no cleaning inside — caller passes cleaned name) ─────────────
 
     private suspend fun fetchTmdbMetadata(
-        rawName: String,
+        cleanedName: String,
         isTv: Boolean,
         fullDetails: Boolean = false
     ): TmdbItem? {
-        val query = cleanTitle(rawName)
+        val year = yearFromName(cleanedName)
+        val query = queryFromCleanTitle(cleanedName)
         if (query.isBlank()) return null
 
-        val year = yearFromName(rawName) ?: yearFromName(query)
         val type = if (isTv) "tv" else "movie"
         val key = "$type|${query.lowercase()}|$year|$fullDetails"
         tmdbCache[key]?.let { return it }
@@ -394,15 +375,14 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         return result
     }
 
-    // ───────────── CARD BUILDERS (home + search) ─────────────
+    // ───────────── CARD BUILDERS ─────────────
 
-    /** Card for a folder that opens as a movie folder or a TV series. */
     private suspend fun buildFolderCard(
         title: String,
         url: String,
         isTv: Boolean
     ): SearchResponse = coroutineScope {
-        val metaTask = async { fetchTmdbMetadata(title, isTv) }
+        val metaTask = async { fetchTmdbMetadata(cleanTitle(title), isTv) }
         val posterTask = async { fetchLocalPoster(url) }
         val meta = metaTask.await()
         val poster = posterTask.await() ?: meta.poster()
@@ -414,13 +394,12 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     }
 
-    /** ONE card for all quality variants of the same movie. */
     private suspend fun buildGroupedMovieCard(items: List<DirEntry>): SearchResponse? =
         coroutineScope {
             if (items.isEmpty()) return@coroutineScope null
 
             val rawName = items.first().name
-            val title = cleanTitle(rawName)
+            val cleaned = cleanTitle(rawName)         // "Patriot | Y:2026"
 
             val variants = items.map {
                 PlaybackVariant(
@@ -429,18 +408,17 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 )
             }.distinctBy { it.url }.sortedByDescending { it.quality }
 
-            // Prefer a folder variant for the local poster lookup.
             val posterSource = variants.firstOrNull { !isVideoUrl(it.url) }?.url
                 ?: variants.first().url
 
-            val metaTask = async { fetchTmdbMetadata(rawName, false) }
+            val metaTask = async { fetchTmdbMetadata(cleaned, false) }
             val posterTask = async { fetchLocalPoster(posterSource) }
             val meta = metaTask.await()
             val poster = posterTask.await() ?: meta.poster()
 
             newAnimeSearchResponse(
-                title,
-                GroupedMovieData(title, variants).toJson(),
+                cleaned,
+                GroupedMovieData(cleaned, variants).toJson(),
                 TvType.Movie
             ) {
                 this.posterUrl = poster
@@ -449,14 +427,14 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }
         }
 
-    /** Card for one entry (video file or folder). */
     private suspend fun buildSingleEntryCard(item: DirEntry): SearchResponse? {
         if (item.name.isBlank()) return null
 
+        val cleaned = cleanTitle(item.name)   // "Patriot | Y:2026"
+
         if (item.isVideo) {
-            val cleaned = cleanTitle(item.name)
-            val meta = fetchTmdbMetadata(item.name, false)   // raw name → year available
-            return newMovieSearchResponse("$cleaned | ${item.name}", item.url, TvType.Movie) {
+            val meta = fetchTmdbMetadata(cleaned, false)
+            return newMovieSearchResponse(cleaned, item.url, TvType.Movie) {
                 this.posterUrl = meta.poster()
                 this.score = Score.from10(meta?.voteAverage)
             }
@@ -464,7 +442,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         return buildFolderCard(item.name, item.url, isTvSeriesUrl(item.url))
     }
 
-    /** TV group → single card; movie group → merged multi-quality card. */
     private suspend fun buildCardForGroup(group: List<DirEntry>): SearchResponse? {
         val first = group.first()
         return if (isTvSeriesUrl(first.url)) buildSingleEntryCard(first)
@@ -553,9 +530,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     }
 
     private suspend fun loadGroupedMovie(data: String, grouped: GroupedMovieData): LoadResponse {
-        // Recover raw name (with year) from the first variant's URL
-        val rawName = displayNameFromUrl(grouped.variants.first().url)
-        val meta = fetchTmdbMetadata(rawName, false, fullDetails = true)
+        // grouped.title is already cleaned ("Patriot | Y:2026")
+        val meta = fetchTmdbMetadata(grouped.title, false, fullDetails = true)
         val localPoster = fetchLocalPoster(grouped.variants.first().url)
         val poster = localPoster ?: meta.poster()
 
@@ -574,16 +550,17 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     private suspend fun loadVideoFile(url: String): LoadResponse {
         val raw = displayNameFromUrl(url)
-        return newMovieLoadResponse("${cleanTitle(raw)} | $raw", url, TvType.Movie, url)
+        return newMovieLoadResponse(cleanTitle(raw), url, TvType.Movie, url)
     }
 
     private suspend fun loadFolder(url: String): LoadResponse = coroutineScope {
         val rawName = displayNameFromUrl(url)
         val origin = originFromUrl(url)
         val isTv = isTvSeriesUrl(url)
+        val cleaned = cleanTitle(rawName)
 
         val docTask = async { app.get(url).document }
-        val metaTask = async { fetchTmdbMetadata(rawName, isTv, fullDetails = true) }
+        val metaTask = async { fetchTmdbMetadata(cleaned, isTv, fullDetails = true) }
         val doc = docTask.await()
         val meta = metaTask.await()
 
@@ -640,7 +617,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val fileLink = rows.firstOrNull { it.isVideo }?.url
         val raw = fileLink?.let { displayNameFromUrl(it) } ?: rawName
 
-        return newMovieLoadResponse("${cleanTitle(raw)} | $raw", url, TvType.Movie, fileLink ?: url) {
+        return newMovieLoadResponse(cleanTitle(raw), url, TvType.Movie, fileLink ?: url) {
             applyTmdbMetadata(meta, poster)
         }
     }
@@ -697,7 +674,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val raw = displayNameFromUrl(data)
         emitVideoLink(
             callback,
-            "${cleanTitle(raw)} | $raw",
+            cleanTitle(raw),
             data,
             detectQuality(raw) ?: Qualities.Unknown.value
         )
