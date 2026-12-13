@@ -303,9 +303,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                             .filter { !it.isFolder && it.isVideo }
                             .ifEmpty { listOf(entry) }
                     } else if (entry.isFolder) {
-                        val videoDate = videoRowSortDate(fetchDirectory(entry.url, entry.qualityHint))
-                        if (videoDate != null) listOf(entry.copy(sortDate = videoDate))
-                        else listOf(entry)
+                        // val videoDate = videoRowSortDate(fetchDirectory(entry.url, entry.qualityHint))
+                        // if (videoDate != null) listOf(entry.copy(sortDate = videoDate))
+                        // else 
+                        listOf(entry)
                     } else {
                         // already a video file: its own date is the right sort key
                         listOf(entry)
