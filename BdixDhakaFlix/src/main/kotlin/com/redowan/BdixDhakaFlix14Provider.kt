@@ -32,18 +32,14 @@ data class TmdbItem(
     @JsonProperty("release_date") val releaseDate: String?,
     @JsonProperty("first_air_date") val firstAirDate: String?,
     @JsonProperty("vote_average") val voteAverage: Double?,
-    val videos: TmdbVideoResponse? = null,
     val credits: TmdbCreditsResponse? = null
 )
 
-data class TmdbVideoResponse(val results: List<TmdbVideo>?)
-data class TmdbVideo(val key: String?, val site: String?, val type: String?)
 data class TmdbCreditsResponse(val cast: List<TmdbCast>?)
 
 data class TmdbCast(
     val name: String?,
-    @JsonProperty("profile_path") val profilePath: String?,
-    val character: String?
+    @JsonProperty("profile_path") val profilePath: String?
 )
 
 /** Response of the server-side directory search API. */
@@ -142,11 +138,13 @@ private fun qualityDisplayName(quality: Int): String = Qualities.getStringByIntF
 
 private fun yearFromDate(date: String?): Int? = date?.substringBefore("-")?.toIntOrNull()
 
+private fun yearFromName(raw: String): String? = Patterns.yearInName.find(raw)?.value
+
 // ── TMDB mapping helpers
 
 private fun TmdbItem?.poster() = this?.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
 private fun TmdbItem?.backdrop() = this?.backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
-private fun TmdbItem?.actors() = this?.credits?.cast?.map {
+private fun TmdbItem?.actors() = this?.credits?.cast?.take(3)?.map {
     Actor(
         it.name ?: "",
         it.profilePath?.let { path -> "https://image.tmdb.org/t/p/w500$path" }
@@ -313,7 +311,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             .values
             .map { group -> group.distinctBy { it.url } }
 
-    // ───────────── POSTERS ─────────────
+    // ───────────── POSTERS (unchanged) ─────────────
 
     private fun Document.imageLinks(): List<String> =
         select("td.fb-n > a").map { it.attr("href") }.filter { Patterns.image.containsMatchIn(it) }
@@ -335,7 +333,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         )
     }
 
-    // ───────────── TMDB ─────────────
+    // ───────────── TMDB (year-filtered search) ─────────────
 
     private suspend fun fetchTmdbMetadata(
         rawName: String,
@@ -346,23 +344,30 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         if (query.isBlank()) return null
 
         val type = if (isTv) "tv" else "movie"
-        val key = "$type|${query.lowercase()}|$fullDetails"
+        val year = yearFromName(rawName)
+        val key = "$type|${query.lowercase()}|$year|$fullDetails"
         tmdbCache[key]?.let { return it }
 
         val result = tryOrDefault<TmdbItem?>(null) {
-            val search = app.get(
+            val candidates = app.get(
                 "$tmdbApi/search/$type",
                 params = mapOf("api_key" to tmdbApiKey, "query" to query),
                 timeout = 10,
                 cacheTime = 60
-            ).parsed<TmdbSearchResponse>().results?.firstOrNull()
+            ).parsed<TmdbSearchResponse>().results.orEmpty()
+
+            val match = candidates.firstOrNull { item ->
+                val itemYear = yearFromDate(item.firstAirDate ?: item.releaseDate)
+                year == null || itemYear?.toString() == year
+            }
+            val search = match ?: if (year == null) candidates.firstOrNull() else null
 
             if (fullDetails && search?.id != null) {
                 app.get(
                     "$tmdbApi/$type/${search.id}",
                     params = mapOf(
                         "api_key" to tmdbApiKey,
-                        "append_to_response" to "videos,credits"
+                        "append_to_response" to "credits"
                     ),
                     cacheTime = 60
                 ).parsed<TmdbItem>()
@@ -400,8 +405,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         coroutineScope {
             if (items.isEmpty()) return@coroutineScope null
 
-            val rawName = items.first().name   // raw: markers like "Dual"/"ESub" live here
-            val title = cleanTitle(rawName)    // cleaned: for display
+            val rawName = items.first().name
+            val title = cleanTitle(rawName)
 
             val variants = items.map {
                 PlaybackVariant(
@@ -460,7 +465,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     ): HomePageResponse = coroutineScope {
         val sourced = fetchCategoryEntries(request.data)
 
-        // Year folders (e.g. "2024") are flattened into their contents.
         val (yearFolders, directPosts) = sourced.partition {
             it.isFolder && Patterns.yearFolder.matches(it.name)
         }
@@ -479,7 +483,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     // ───────────── SEARCH ─────────────
 
-    /** Asks one server's index for folders matching [query]; returns them as entries. */
     private suspend fun searchOneServer(server: Server, query: String): List<DirEntry> =
         tryOrDefault(emptyList()) {
             val body = mapOf(
@@ -495,7 +498,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             val response = app.post("${server.base}/", requestBody = body).text
 
             AppUtils.parseJson<DirSearchResult>(response).search
-                .filter { it.size == null }          // folders only
+                .filter { it.size == null }
                 .take(maxHitsPerServer)
                 .map { hit ->
                     val url = toAbsoluteUrl(origin, hit.href)
@@ -511,11 +514,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 }
         }
 
-    /**
-     * 1) query all servers in parallel   2) merge + dedupe by URL
-     * 3) expand "Collection" folders     4) group by title+year (same as home)
-     * 5) one card per movie, one per TV series
-     */
     override suspend fun search(query: String): List<SearchResponse> = coroutineScope {
         val hits = searchServers
             .map { server -> async { searchOneServer(server, query) } }
@@ -588,7 +586,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         meta: TmdbItem?,
         poster: String?
     ): LoadResponse = coroutineScope {
-        // Loose episodes directly in the series folder → season 1
         val directEpisodes = rows.filter { !it.isFolder && it.isVideo }
             .mapIndexed { index, row ->
                 newEpisode(row.url) {
@@ -598,7 +595,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 }
             }
 
-        // Season sub-folders
         val seasonEpisodes = rows.filter { it.isFolder }
             .mapIndexed { index, folder ->
                 async {
@@ -667,7 +663,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
         if (grouped != null) {
             for (variant in grouped.variants) {
-                // Variant is either a video file or a folder – open it to find the file.
                 val videoUrl = if (isVideoUrl(variant.url)) {
                     variant.url
                 } else {
