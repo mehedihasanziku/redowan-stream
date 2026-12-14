@@ -258,7 +258,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     private companion object {
         // Change this value whenever you build a new plugin version.
-        const val CACHE_VERSION = "dhakaflix-1797278400"
+        const val CACHE_VERSION = "dhakaflix-1797269298"
 
         const val DIRECTORY_CACHE_TTL = 30 * 60 * 1000L
         const val MAX_CACHED_DIRECTORIES = 100
