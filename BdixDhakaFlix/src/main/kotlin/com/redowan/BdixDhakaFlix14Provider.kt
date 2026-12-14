@@ -1,4 +1,5 @@
 package com.redowanNewziku
+
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.LoadResponse.Companion.addActors
@@ -18,6 +19,7 @@ import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Calendar
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 
 // ───────────────────────────── DATA MODELS ─────────────────────────────
@@ -75,10 +77,25 @@ private data class DirEntry(
 
 private data class Server(val base: String, val id: String)
 
+private data class DirectoryData(
+    val entries: List<DirEntry>,
+    val images: List<String>
+)
+
+private data class DirectoryCacheEntry(
+    val data: DirectoryData,
+    val timestamp: Long
+)
+
+private data class CategoryCacheEntry(
+    val groups: List<List<DirEntry>>,
+    val timestamp: Long
+)
+
 // ───────────────────────────── PATTERNS / PURE HELPERS ─────────────────────────────
 
 private object Patterns {
-    val yearFolder = Regex("""^\(?\d{4}\)?(?:\s*.*)?$""")
+    val yearFolder = Regex("""^\(?\d{4}\)?(?:\s.*)?$""")
     val video = Regex("""(?i)\.(mkv|mp4)(?:$|[?#])""")
     val image = Regex("""(?i)\.(png|jpe?g)(?:$|[?#])""")
     val quality = Regex("""(?i)(2160p|1440p|1080p|720p|576p|480p|360p|240p|144p|4k)""")
@@ -88,12 +105,12 @@ private object Patterns {
 
     val titleRules: List<Pair<Regex, String>> = listOf(
         Regex("""(?i)\.(mkv|mp4|avi|mov)$""") to "",
-        Regex("""^\d{1,4}\s*[\.\-_]\s*""") to "",
+        Regex("""^\d{1,4}\s*[.\-_]\s*""") to "",
         Regex("""\s*[\(\[]((?:19|20)\d{2})[\)\]].*$""") to " | Y:$1",
         Regex("""(?i)\b(480p|576p|720p|1080p|1440p|2160p|4k|8k|uhd|hdr10\+?|hdr|dv|dolby[ ._-]?vision)\b.*$""") to "",
         Regex("""(?i)\b(x264|x265|h264|h265|hevc|av1|10bit|8bit|bluray|blu[ ._-]?ray|brrip|bdrip|webrip|web[ ._-]?dl|hdtv|dvdrip)\b.*$""") to "",
         Regex("""(?i)\b(dual[ ._-]?audio|multi[ ._-]?audio|hindi|english|japanese|korean|bangla|dubbed|subbed|esub|subtitles?|aac|ac3|dts|ddp|truehd|atmos|hdhub|yify|rarbg)\b.*$""") to "",
-        Regex("""\s*[\[\(].*?[\]\)]""") to "",
+        Regex("""\s*[\[(].*?[\])]""") to "",
         Regex("""[._]+""") to " ",
         Regex("""\s*-\s*""") to " - ",
         Regex("""\s+""") to " "
@@ -105,7 +122,9 @@ private object Patterns {
 
 private fun cleanTitle(title: String): String {
     var out = title
-    for ((regex, replacement) in Patterns.titleRules) out = out.replace(regex, replacement)
+    for ((regex, replacement) in Patterns.titleRules) {
+        out = out.replace(regex, replacement)
+    }
     return out.trim(' ', '-', '_', '.', '[', ']', '(', ')').trim()
 }
 
@@ -121,18 +140,24 @@ private inline fun <T> tryOrDefault(fallback: T, block: () -> T): T = try {
 }
 
 private fun urlDecode(value: String): String =
-    tryOrDefault(value) { URLDecoder.decode(value, StandardCharsets.UTF_8.toString()) }
+    tryOrDefault(value) {
+        URLDecoder.decode(value, StandardCharsets.UTF_8.toString())
+    }
 
-private fun displayNameFromUrl(url: String) = urlDecode(url.trimEnd('/').substringAfterLast('/'))
+private fun displayNameFromUrl(url: String) =
+    urlDecode(url.trimEnd('/').substringAfterLast('/'))
 
 private fun detectQuality(text: String): Int? {
     val value = Patterns.quality.find(urlDecode(text))?.value?.lowercase() ?: return null
-    return if (value == "4k") Qualities.P2160.value else value.removeSuffix("p").toIntOrNull()
+    return if (value == "4k") Qualities.P2160.value
+    else value.removeSuffix("p").toIntOrNull()
 }
 
-private fun qualityDisplayName(quality: Int): String = Qualities.getStringByIntFull(quality)
+private fun qualityDisplayName(quality: Int): String =
+    Qualities.getStringByIntFull(quality)
 
-private fun yearFromDate(date: String?): Int? = date?.substringBefore("-")?.toIntOrNull()
+private fun yearFromDate(date: String?): Int? =
+    date?.substringBefore("-")?.toIntOrNull()
 
 private fun yearFromName(cleaned: String): String? =
     Regex("""Y:((?:19|20)\d{2})""").find(cleaned)?.groupValues?.getOrNull(1)
@@ -140,31 +165,26 @@ private fun yearFromName(cleaned: String): String? =
 private fun queryFromCleanTitle(cleaned: String): String =
     cleaned.replace(Regex("""\s*\|?\s*Y:(?:19|20)\d{2}\s*$"""), "").trim()
 
-// ── Year-first / date-only sort helpers ────────────────────────────────
+// ── Year-first / date-only sort helpers
 
 private val currentYear: Int = Calendar.getInstance().get(Calendar.YEAR)
 
-/**
- * Resolve the "release year" of a group:
- *  1. explicit "Y:YYYY" left in the cleaned title
- *  2. year in any member's URL path or date field
- *  3. fallback → current year (unknown items ride with the current-year bucket)
- */
-private fun groupYear(group: List<DirEntry>): Int {
+private fun groupYear(group: List<DirEntry>): Int? {
     group.forEach { entry ->
         yearFromName(cleanTitle(entry.name))?.toIntOrNull()?.let { return it }
     }
+
     group.forEach { entry ->
         Patterns.yearInName.find(urlDecode(entry.url))?.value?.toIntOrNull()?.let { return it }
         Patterns.yearInName.find(entry.date)?.value?.toIntOrNull()?.let { return it }
     }
-    return currentYear
+
+    return null
 }
 
-/** currentYear → 0, currentYear-1 → 1, … ; future years rank above current. */
-private fun yearRank(year: Int): Int = currentYear - year
+private fun yearRank(year: Int?): Int =
+    year?.let { currentYear - it } ?: Int.MAX_VALUE
 
-/** Strip any time component: "2025-06-14 10:22" → "2025-06-14". */
 private fun dateOnly(date: String): String =
     date.trim().substringBefore(' ').substringBefore('T')
 
@@ -173,8 +193,12 @@ private fun groupDate(group: List<DirEntry>): String =
 
 // ── TMDB mapping helpers
 
-private fun TmdbItem?.poster() = this?.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
-private fun TmdbItem?.backdrop() = this?.backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
+private fun TmdbItem?.poster() =
+    this?.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
+
+private fun TmdbItem?.backdrop() =
+    this?.backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
+
 private fun TmdbItem?.actors() = this?.credits?.cast?.take(3)?.map {
     Actor(
         it.name ?: "",
@@ -195,6 +219,7 @@ private fun LoadResponse.applyTmdbMetadata(meta: TmdbItem?, poster: String?) {
 // ───────────────────────────── PROVIDER ─────────────────────────────
 
 open class BdixDhakaFlix14Provider : MainAPI() {
+
     override var mainUrl = "http://172.16.50.14"
     override var name = "(BDIX) DhakaFlix"
     override val hasMainPage = true
@@ -214,8 +239,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private val tvSeriesRoot = "$base12/DHAKA-FLIX-12/TV-WEB-Series/"
     private val autoTvCategory = "TV_SERIES_AUTO"
     private val tvSeriesKeywords = listOf("KOREAN TV", "TV-WEB-Series", "TV Series")
+
     private val tmdbApiKey = "e6333b32409e02a4a6eba6fb7ff866bb"
     private val tmdbApi = "https://api.themoviedb.org/3"
+
     private val pageSize = 20
     private val maxHitsPerServer = 40
 
@@ -226,6 +253,101 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     )
 
     private val tmdbCache = ConcurrentHashMap<String, TmdbItem>()
+
+    // ───────────────────────────── CACHE ─────────────────────────────
+
+    private companion object {
+        // Change this value whenever you build a new plugin version.
+        const val CACHE_VERSION = "dhakaflix-1797278400"
+
+        const val DIRECTORY_CACHE_TTL = 30 * 60 * 1000L
+        const val MAX_CACHED_DIRECTORIES = 100
+        const val MAX_CACHED_ENTRIES = 10_000
+        const val MAX_CACHED_CATEGORIES = 20
+
+        val directoryCache =
+            LinkedHashMap<String, DirectoryCacheEntry>(128, 0.75f, true)
+
+        // Shared between all provider instances.
+        val categoryCache =
+            LinkedHashMap<String, CategoryCacheEntry>(24, 0.75f, true)
+    }
+
+    private fun cacheKey(value: String) = "$CACHE_VERSION|$value"
+
+    private fun getCachedDirectory(url: String): DirectoryData? =
+        synchronized(directoryCache) {
+            val now = System.currentTimeMillis()
+
+            directoryCache.entries.removeAll {
+                now - it.value.timestamp >= DIRECTORY_CACHE_TTL
+            }
+
+            directoryCache[cacheKey(url)]?.data
+        }
+
+    private fun putCachedDirectory(url: String, data: DirectoryData) {
+        synchronized(directoryCache) {
+            val now = System.currentTimeMillis()
+
+            directoryCache.entries.removeAll {
+                now - it.value.timestamp >= DIRECTORY_CACHE_TTL
+            }
+
+            directoryCache[cacheKey(url)] =
+                DirectoryCacheEntry(data, now)
+
+            while (
+                directoryCache.size > MAX_CACHED_DIRECTORIES ||
+                directoryCache.values.sumOf { it.data.entries.size } > MAX_CACHED_ENTRIES
+            ) {
+                val oldestKey = directoryCache.keys.firstOrNull() ?: break
+                directoryCache.remove(oldestKey)
+            }
+        }
+    }
+
+    private suspend fun fetchDirectoryData(
+        url: String,
+        hint: Int? = detectQuality(url)
+    ): DirectoryData {
+        getCachedDirectory(url)?.let { cached ->
+            return cached.copy(
+                entries = cached.entries.map {
+                    if (it.qualityHint == hint) it
+                    else it.copy(qualityHint = hint)
+                }
+            )
+        }
+
+        val data = try {
+            val doc = app.get(url).document
+            val origin = originFromUrl(url)
+
+            DirectoryData(
+                entries = parseDirectoryRows(doc, origin, null),
+                images = doc.imageLinks()
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return emptyDirectoryData()
+        }
+
+        putCachedDirectory(url, data)
+
+        return data.copy(
+            entries = data.entries.map {
+                if (it.qualityHint == hint) it
+                else it.copy(qualityHint = hint)
+            }
+        )
+    }
+
+    private fun emptyDirectoryData() =
+        DirectoryData(emptyList(), emptyList())
+
+    // ───────────── MAIN PAGE CATEGORIES ─────────────
 
     override val mainPage = mainPageOf(
         "$base14/Animation Movies (1080p)/|$base14/Animation Movies/" to "Animation Movies",
@@ -257,6 +379,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         tvSeriesKeywords.any { decoded.contains(it, true) }
     }
 
+    // Existing movie grouping logic intentionally unchanged.
     private fun movieGroupKey(entry: DirEntry): String {
         val cleaned = cleanTitle(entry.name)
         val title = queryFromCleanTitle(cleaned).lowercase().replace(Patterns.nonAlnum, "")
@@ -270,13 +393,12 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val link = selectFirst("td.fb-n > a") ?: return null
         val href = link.attr("href")
         if (href.isBlank()) return null
-    
+
         val isFolder = selectFirst("td.fb-i > img")?.attr("alt")
             ?.equals("folder", true) == true
-    
-        // Skip non-folder, non-video files (ReadMe.txt, *.nfo, sample images, etc.)
+
         if (!isFolder && !Patterns.video.containsMatchIn(href)) return null
-    
+
         return DirEntry(
             name = link.text().trim(),
             href = href,
@@ -288,80 +410,158 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         )
     }
 
-    private fun parseDirectoryRows(doc: Document, origin: String, hint: Int?): List<DirEntry> =
+    private fun parseDirectoryRows(
+        doc: Document,
+        origin: String,
+        hint: Int?
+    ): List<DirEntry> =
         doc.select("tbody > tr:gt(1)").mapNotNull { it.toDirEntry(origin, hint) }
 
     private suspend fun fetchDirectory(
         url: String,
         hint: Int? = detectQuality(url)
-    ): List<DirEntry> = tryOrDefault(emptyList()) {
-        parseDirectoryRows(app.get(url).document, originFromUrl(url), hint)
-    }
+    ): List<DirEntry> =
+        fetchDirectoryData(url, hint).entries
 
-    private suspend fun fetchAllChildren(folders: List<DirEntry>): List<DirEntry> = coroutineScope {
-        folders.map { async { fetchDirectory(it.url, it.qualityHint) } }.awaitAll().flatten()
+    private suspend fun fetchAllChildren(
+        folders: List<DirEntry>
+    ): List<DirEntry> = coroutineScope {
+        folders.map {
+            async { fetchDirectory(it.url, it.qualityHint) }
+        }.awaitAll().flatten()
     }
 
     private suspend fun fetchAllTvSeriesFolders(): List<DirEntry> =
         fetchAllChildren(
-            fetchDirectory(tvSeriesRoot).filter { it.isFolder && it.name.startsWith("TV Series", true) }
+            fetchDirectory(tvSeriesRoot)
+                .filter { it.isFolder && it.name.startsWith("TV Series", true) }
         )
 
-    private suspend fun fetchCategoryEntries(data: String): List<DirEntry> = coroutineScope {
-        if (data == autoTvCategory) {
-            fetchAllTvSeriesFolders()
-        } else {
-            data.split("|").filter { it.isNotBlank() }
-                .map { url -> async { fetchDirectory(url) } }
-                .awaitAll().flatten()
+    private suspend fun fetchCategoryEntries(data: String): List<DirEntry> =
+        coroutineScope {
+            if (data == autoTvCategory) {
+                fetchAllTvSeriesFolders()
+            } else {
+                data.split("|")
+                    .filter { it.isNotBlank() }
+                    .map { url -> async { fetchDirectory(url) } }
+                    .awaitAll()
+                    .flatten()
+            }
         }
+
+    private suspend fun flattenCollectionFolders(
+        entries: List<DirEntry>
+    ): List<DirEntry> = coroutineScope {
+        entries.map { entry ->
+            async {
+                if (entry.isFolder && entry.name.contains("collection", true)) {
+                    fetchDirectory(entry.url, entry.qualityHint)
+                        .filter { !it.isFolder && it.isVideo }
+                        .map { it.copy(fromCollection = true) }
+                        .ifEmpty { listOf(entry) }
+                } else {
+                    listOf(entry)
+                }
+            }
+        }.awaitAll().flatten().distinctBy { it.url }
     }
 
-    // Collection folders are flattened, and their origin is preserved.
-    private suspend fun flattenCollectionFolders(entries: List<DirEntry>): List<DirEntry> =
-        coroutineScope {
-            entries.map { entry ->
-                async {
-                    if (entry.isFolder && entry.name.contains("collection", true)) {
-                        fetchDirectory(entry.url, entry.qualityHint)
-                            .filter { !it.isFolder && it.isVideo }
-                            .map { it.copy(fromCollection = true) }
-                            .ifEmpty { listOf(entry) }
-                    } else {
-                        listOf(entry)
-                    }
-                }
-            }.awaitAll().flatten().distinctBy { it.url }
-        }
-
-    private fun groupEntries(entries: List<DirEntry>): List<List<DirEntry>> =
+    private fun groupEntries(
+        entries: List<DirEntry>
+    ): List<List<DirEntry>> =
         entries
-            .groupBy { if (isTvSeriesUrl(it.url)) "TV:${it.url}" else "MOVIE:${movieGroupKey(it)}" }
+            .groupBy {
+                if (isTvSeriesUrl(it.url)) "TV:${it.url}"
+                else "MOVIE:${movieGroupKey(it)}"
+            }
             .values
             .map { group -> group.distinctBy { it.url } }
+
+    // ───────────── SORTED CATEGORY CACHE ─────────────
+
+    private suspend fun getSortedCategoryGroups(
+        category: String
+    ): List<List<DirEntry>> {
+        val key = cacheKey(category)
+
+        synchronized(categoryCache) {
+            val now = System.currentTimeMillis()
+
+            categoryCache.entries.removeAll {
+                now - it.value.timestamp >= DIRECTORY_CACHE_TTL
+            }
+
+            categoryCache[key]?.let {
+                return it.groups
+            }
+        }
+
+        val sourced = fetchCategoryEntries(category)
+
+        val (yearFolders, directPosts) = sourced.partition {
+            it.isFolder && Patterns.yearFolder.matches(it.name)
+        }
+
+        val allPosts = (
+            directPosts + fetchAllChildren(yearFolders)
+        ).distinctBy { it.url }
+
+        val groups = groupEntries(flattenCollectionFolders(allPosts))
+            .sortedWith(
+                compareBy<List<DirEntry>> { yearRank(groupYear(it)) }
+                    .thenByDescending { groupDate(it) }
+            )
+
+        synchronized(categoryCache) {
+            categoryCache[key] = CategoryCacheEntry(
+                groups,
+                System.currentTimeMillis()
+            )
+
+            while (categoryCache.size > MAX_CACHED_CATEGORIES) {
+                val oldestKey = categoryCache.keys.firstOrNull() ?: break
+                categoryCache.remove(oldestKey)
+            }
+        }
+
+        return groups
+    }
 
     // ───────────── POSTERS ─────────────
 
     private fun Document.imageLinks(): List<String> =
-        select("td.fb-n > a").map { it.attr("href") }.filter { Patterns.image.containsMatchIn(it) }
+        select("td.fb-n > a")
+            .map { it.attr("href") }
+            .filter { Patterns.image.containsMatchIn(it) }
 
-    private fun choosePosterUrl(images: List<String>, origin: String): String? {
+    private fun choosePosterUrl(
+        images: List<String>,
+        origin: String
+    ): String? {
         val best = images.firstOrNull {
-            it.contains("a_al_", true) || it.contains("a11", true) ||
-                it.contains("poster", true) || it.contains("folder", true)
+            it.contains("a_al_", true) ||
+                it.contains("a11", true) ||
+                it.contains("poster", true) ||
+                it.contains("folder", true)
         } ?: images.firstOrNull()
+
         return best?.let { toAbsoluteUrl(origin, it) }
     }
 
-    private suspend fun fetchLocalPoster(url: String): String? = tryOrDefault(null) {
-        val folderUrl = if (isVideoUrl(url)) url.substringBeforeLast('/', url) + "/" else url
-        choosePosterUrl(
-            app.get(folderUrl, cacheTime = 60).document.imageLinks(),
-            originFromUrl(folderUrl)
-        )
+    private suspend fun fetchLocalPoster(url: String): String? {
+        val folderUrl = if (isVideoUrl(url)) {
+            url.substringBeforeLast('/', url) + "/"
+        } else {
+            url
+        }
+
+        val data = fetchDirectoryData(folderUrl)
+
+        return choosePosterUrl(data.images, originFromUrl(folderUrl))
     }
 
-    // ───────────── TMDB (no cleaning inside — caller passes cleaned name) ─────────────
+    // ───────────── TMDB ─────────────
 
     private suspend fun fetchTmdbMetadata(
         cleanedName: String,
@@ -381,6 +581,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 "api_key" to tmdbApiKey,
                 "query" to query
             )
+
             if (!isTv && year != null) {
                 params["primary_release_year"] = year
             }
@@ -396,6 +597,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 val itemYear = yearFromDate(item.firstAirDate ?: item.releaseDate)
                 year == null || itemYear?.toString() == year
             }
+
             val search = match ?: if (year == null) candidates.firstOrNull() else null
 
             if (fullDetails && search?.id != null) {
@@ -417,88 +619,96 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     }
 
     // ───────────── CARD BUILDERS ─────────────
+    // No TMDB requests in cards. Posters come from the local server.
 
     private suspend fun buildFolderCard(
         title: String,
         url: String,
         isTv: Boolean
-    ): SearchResponse = coroutineScope {
-        val metaTask = async { fetchTmdbMetadata(cleanTitle(title), isTv) }
-        val posterTask = async { fetchLocalPoster(url) }
-        val meta = metaTask.await()
-        val poster = posterTask.await() ?: meta.poster()
+    ): SearchResponse {
+        val poster = fetchLocalPoster(url)
 
-        newAnimeSearchResponse(title, url, if (isTv) TvType.TvSeries else TvType.Movie) {
+        return newAnimeSearchResponse(
+            title,
+            url,
+            if (isTv) TvType.TvSeries else TvType.Movie
+        ) {
             this.posterUrl = poster
-            this.score = Score.from10(meta?.voteAverage)
-            addDubStatus(dubExist = hasDubMarker(title), subExist = hasSubMarker(title))
+            addDubStatus(
+                dubExist = hasDubMarker(title),
+                subExist = hasSubMarker(title)
+            )
         }
     }
 
-    private suspend fun buildGroupedMovieCard(items: List<DirEntry>): SearchResponse? =
-        coroutineScope {
-            if (items.isEmpty()) return@coroutineScope null
+    private suspend fun buildGroupedMovieCard(
+        items: List<DirEntry>
+    ): SearchResponse? = coroutineScope {
+        if (items.isEmpty()) return@coroutineScope null
 
-            val rawName = items.first().name
-            val cleaned = cleanTitle(rawName)
+        val rawName = items.first().name
+        val cleaned = cleanTitle(rawName)
 
-            val variants = items.map {
-                PlaybackVariant(
-                    it.url,
-                    detectQuality(it.name) ?: it.qualityHint ?: Qualities.Unknown.value
-                )
-            }.distinctBy { it.url }.sortedByDescending { it.quality }
+        val variants = items.map {
+            PlaybackVariant(
+                it.url,
+                detectQuality(it.name) ?: it.qualityHint ?: Qualities.Unknown.value
+            )
+        }.distinctBy { it.url }.sortedByDescending { it.quality }
 
-            val posterSource = variants.firstOrNull { !isVideoUrl(it.url) }?.url
-                ?: variants.first().url
+        val posterSource = variants.firstOrNull { !isVideoUrl(it.url) }?.url
+            ?: variants.first().url
 
-            val fromCollection = items.any { it.fromCollection }
+        val poster = fetchLocalPoster(posterSource)
+        val fromCollection = items.any { it.fromCollection }
 
-            val metaTask = async { fetchTmdbMetadata(cleaned, false) }
-            val posterTask = async { fetchLocalPoster(posterSource) }
-            val meta = metaTask.await()
-            val localPoster = posterTask.await()
-
-            val poster = if (fromCollection) {
-                meta.poster() ?: localPoster
-            } else {
-                localPoster ?: meta.poster()
-            }
-
-            newAnimeSearchResponse(
-                cleaned,
-                GroupedMovieData(
-                    title = cleaned,
-                    variants = variants,
-                    fromCollection = fromCollection
-                ).toJson(),
-                TvType.Movie
-            ) {
-                this.posterUrl = poster
-                this.score = Score.from10(meta?.voteAverage)
-                addDubStatus(dubExist = hasDubMarker(rawName), subExist = hasSubMarker(rawName))
-            }
+        newAnimeSearchResponse(
+            cleaned,
+            GroupedMovieData(
+                title = cleaned,
+                variants = variants,
+                fromCollection = fromCollection
+            ).toJson(),
+            TvType.Movie
+        ) {
+            this.posterUrl = poster
+            addDubStatus(
+                dubExist = hasDubMarker(rawName),
+                subExist = hasSubMarker(rawName)
+            )
         }
+    }
 
-    private suspend fun buildSingleEntryCard(item: DirEntry): SearchResponse? {
+    private suspend fun buildSingleEntryCard(
+        item: DirEntry
+    ): SearchResponse? {
         if (item.name.isBlank()) return null
 
         val cleaned = cleanTitle(item.name)
 
         if (item.isVideo) {
-            val meta = fetchTmdbMetadata(cleaned, false)
             return newMovieSearchResponse(cleaned, item.url, TvType.Movie) {
-                this.posterUrl = meta.poster()
-                this.score = Score.from10(meta?.voteAverage)
+                this.posterUrl = fetchLocalPoster(item.url)
             }
         }
-        return buildFolderCard(item.name, item.url, isTvSeriesUrl(item.url))
+
+        return buildFolderCard(
+            item.name,
+            item.url,
+            isTvSeriesUrl(item.url)
+        )
     }
 
-    private suspend fun buildCardForGroup(group: List<DirEntry>): SearchResponse? {
+    private suspend fun buildCardForGroup(
+        group: List<DirEntry>
+    ): SearchResponse? {
         val first = group.first()
-        return if (isTvSeriesUrl(first.url)) buildSingleEntryCard(first)
-        else buildGroupedMovieCard(group)
+
+        return if (isTvSeriesUrl(first.url)) {
+            buildSingleEntryCard(first)
+        } else {
+            buildGroupedMovieCard(group)
+        }
     }
 
     // ───────────── MAIN PAGE ─────────────
@@ -507,98 +717,119 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse = coroutineScope {
-        val sourced = fetchCategoryEntries(request.data)
-
-        val (yearFolders, directPosts) = sourced.partition {
-            it.isFolder && Patterns.yearFolder.matches(it.name)
-        }
-        val allPosts = (directPosts + fetchAllChildren(yearFolders)).distinctBy { it.url }
-
-        val groups = groupEntries(flattenCollectionFolders(allPosts))
-            .sortedWith(
-                compareBy<List<DirEntry>> { yearRank(groupYear(it)) }
-                    .thenByDescending { groupDate(it) }
-            )
+        val groups = getSortedCategoryGroups(request.data)
 
         val start = (page.coerceAtLeast(1) - 1) * pageSize
         val pageGroups = groups.drop(start).take(pageSize)
 
-        val home = pageGroups.map { async { buildCardForGroup(it) } }.awaitAll().filterNotNull()
+        val home = pageGroups
+            .map { async { buildCardForGroup(it) } }
+            .awaitAll()
+            .filterNotNull()
 
-        newHomePageResponse(request.name, home, start + pageGroups.size < groups.size)
+        newHomePageResponse(
+            request.name,
+            home,
+            start + pageGroups.size < groups.size
+        )
     }
 
     // ───────────── SEARCH ─────────────
 
-    private suspend fun searchOneServer(server: Server, query: String): List<DirEntry> =
-        tryOrDefault(emptyList()) {
-            val body = mapOf(
-                "action" to "get",
-                "search" to mapOf(
-                    "href" to "/${server.id}/",
-                    "pattern" to query,
-                    "ignorecase" to true
+    private suspend fun searchOneServer(
+        server: Server,
+        query: String
+    ): List<DirEntry> = tryOrDefault(emptyList()) {
+        val body = mapOf(
+            "action" to "get",
+            "search" to mapOf(
+                "href" to "/${server.id}/",
+                "pattern" to query,
+                "ignorecase" to true
+            )
+        ).toJson().toRequestBody("application/json".toMediaType())
+
+        val origin = originFromUrl(server.base)
+        val response = app.post(
+            "${server.base}/",
+            requestBody = body
+        ).text
+
+        AppUtils.parseJson<DirSearchResult>(response).search
+            .filter { it.size == null }
+            .take(maxHitsPerServer)
+            .map { hit ->
+                val url = toAbsoluteUrl(origin, hit.href)
+
+                DirEntry(
+                    name = displayNameFromUrl(hit.href),
+                    href = hit.href,
+                    url = url,
+                    isFolder = true,
+                    date = "",
+                    origin = origin,
+                    qualityHint = detectQuality(url)
                 )
-            ).toJson().toRequestBody("application/json".toMediaType())
-
-            val origin = originFromUrl(server.base)
-            val response = app.post("${server.base}/", requestBody = body).text
-
-            AppUtils.parseJson<DirSearchResult>(response).search
-                .filter { it.size == null }
-                .take(maxHitsPerServer)
-                .map { hit ->
-                    val url = toAbsoluteUrl(origin, hit.href)
-                    DirEntry(
-                        name = displayNameFromUrl(hit.href),
-                        href = hit.href,
-                        url = url,
-                        isFolder = true,
-                        date = "",
-                        origin = origin,
-                        qualityHint = detectQuality(url)
-                    )
-                }
-        }
-
-    override suspend fun search(query: String): List<SearchResponse> = coroutineScope {
-        val hits = searchServers
-            .map { server -> async { searchOneServer(server, query) } }
-            .awaitAll().flatten().distinctBy { it.url }
-
-        groupEntries(flattenCollectionFolders(hits))
-            .map { async { buildCardForGroup(it) } }
-            .awaitAll().filterNotNull()
+            }
     }
+
+    override suspend fun search(query: String): List<SearchResponse> =
+        coroutineScope {
+            val hits = searchServers
+                .map { server -> async { searchOneServer(server, query) } }
+                .awaitAll()
+                .flatten()
+                .distinctBy { it.url }
+
+            groupEntries(flattenCollectionFolders(hits))
+                .map { async { buildCardForGroup(it) } }
+                .awaitAll()
+                .filterNotNull()
+        }
 
     // ───────────── LOAD ─────────────
 
     private fun decodeGroupedData(data: String): GroupedMovieData? {
         if (!data.trimStart().startsWith("{")) return null
-        return tryOrDefault<GroupedMovieData?>(null) { AppUtils.parseJson<GroupedMovieData>(data) }
-            ?.takeIf { it.variants.isNotEmpty() }
+
+        return tryOrDefault<GroupedMovieData?>(null) {
+            AppUtils.parseJson<GroupedMovieData>(data)
+        }?.takeIf { it.variants.isNotEmpty() }
     }
 
     override suspend fun load(url: String): LoadResponse = coroutineScope {
-        decodeGroupedData(url)?.let { return@coroutineScope loadGroupedMovie(url, it) }
-        if (isVideoUrl(url)) return@coroutineScope loadVideoFile(url)
+        decodeGroupedData(url)?.let {
+            return@coroutineScope loadGroupedMovie(url, it)
+        }
+
+        if (isVideoUrl(url)) {
+            return@coroutineScope loadVideoFile(url)
+        }
+
         loadFolder(url)
     }
 
-    private suspend fun loadGroupedMovie(data: String, grouped: GroupedMovieData): LoadResponse {
-        val meta = fetchTmdbMetadata(grouped.title, false, fullDetails = true)
+    private suspend fun loadGroupedMovie(
+        data: String,
+        grouped: GroupedMovieData
+    ): LoadResponse {
+        val meta = fetchTmdbMetadata(
+            grouped.title,
+            false,
+            fullDetails = true
+        )
+
         val firstVideoUrl = grouped.variants.first().url
         val localPoster = fetchLocalPoster(firstVideoUrl)
 
-        // Collection movies: TMDB first. Other movies: local first.
         val poster = if (grouped.fromCollection) {
             meta.poster() ?: localPoster
         } else {
             localPoster ?: meta.poster()
         }
 
-        // Globe icon opens the directory containing the video.
-        val sourcePageUrl = firstVideoUrl.substringBeforeLast('/', firstVideoUrl) + "/"
+        val sourcePageUrl =
+            firstVideoUrl.substringBeforeLast('/', firstVideoUrl) + "/"
 
         val qualities = grouped.variants
             .map { it.quality }
@@ -614,7 +845,11 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             data
         ) {
             applyTmdbMetadata(meta, poster)
-            this.tags = if (qualities.isNotEmpty()) listOf("Quality:") + qualities else emptyList()
+            this.tags = if (qualities.isNotEmpty()) {
+                listOf("Quality:") + qualities
+            } else {
+                emptyList()
+            }
         }
     }
 
@@ -622,11 +857,15 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val raw = displayNameFromUrl(url)
         val cleaned = cleanTitle(raw)
 
-        val meta = fetchTmdbMetadata(cleaned, false, fullDetails = true)
+        val meta = fetchTmdbMetadata(
+            cleaned,
+            false,
+            fullDetails = true
+        )
+
         val localPoster = fetchLocalPoster(url)
         val poster = localPoster ?: meta.poster()
 
-        // Globe icon opens the directory containing the video.
         val sourcePageUrl = url.substringBeforeLast('/', url) + "/"
 
         return newMovieLoadResponse(
@@ -639,24 +878,34 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     }
 
-    private suspend fun loadFolder(url: String): LoadResponse = coroutineScope {
-        val rawName = displayNameFromUrl(url)
-        val origin = originFromUrl(url)
-        val isTv = isTvSeriesUrl(url)
-        val cleaned = cleanTitle(rawName)
+    private suspend fun loadFolder(url: String): LoadResponse =
+        coroutineScope {
+            val rawName = displayNameFromUrl(url)
+            val origin = originFromUrl(url)
+            val isTv = isTvSeriesUrl(url)
+            val cleaned = cleanTitle(rawName)
 
-        val docTask = async { app.get(url).document }
-        val metaTask = async { fetchTmdbMetadata(cleaned, isTv, fullDetails = true) }
-        val doc = docTask.await()
-        val meta = metaTask.await()
+            val directoryTask = async {
+                fetchDirectoryData(url, null)
+            }
 
-        val localPoster = choosePosterUrl(doc.imageLinks(), origin)
-        val poster = localPoster ?: meta.poster()
-        val rows = parseDirectoryRows(doc, origin, null)
+            val metaTask = async {
+                fetchTmdbMetadata(cleaned, isTv, fullDetails = true)
+            }
 
-        if (isTv) loadTvSeries(url, rawName, rows, meta, poster)
-        else loadMovieFolder(url, rawName, rows, meta, poster)
-    }
+            val directory = directoryTask.await()
+            val meta = metaTask.await()
+
+            val localPoster = choosePosterUrl(directory.images, origin)
+            val poster = localPoster ?: meta.poster()
+            val rows = directory.entries
+
+            if (isTv) {
+                loadTvSeries(url, rawName, rows, meta, poster)
+            } else {
+                loadMovieFolder(url, rawName, rows, meta, poster)
+            }
+        }
 
     private suspend fun loadTvSeries(
         url: String,
@@ -665,7 +914,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         meta: TmdbItem?,
         poster: String?
     ): LoadResponse = coroutineScope {
-        val directEpisodes = rows.filter { !it.isFolder && it.isVideo }
+        val directEpisodes = rows
+            .filter { !it.isFolder && it.isVideo }
             .mapIndexed { index, row ->
                 newEpisode(row.url) {
                     this.name = row.name
@@ -674,20 +924,32 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 }
             }
 
-        val seasonEpisodes = rows.filter { it.isFolder }
+        val seasonEpisodes = rows
+            .filter { it.isFolder }
             .mapIndexed { index, folder ->
                 async {
-                    val explicitSeason = Patterns.season.find(folder.name)
-                        ?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    fetchSeasonEpisodes(folder.url, explicitSeason ?: (index + 1))
+                    val explicitSeason = Patterns.season
+                        .find(folder.name)
+                        ?.groupValues
+                        ?.getOrNull(1)
+                        ?.toIntOrNull()
+
+                    fetchSeasonEpisodes(
+                        folder.url,
+                        explicitSeason ?: (index + 1)
+                    )
                 }
-            }.awaitAll().flatten()
+            }
+            .awaitAll()
+            .flatten()
 
         newTvSeriesLoadResponse(
             rawName,
             url,
             TvType.TvSeries,
-            (directEpisodes + seasonEpisodes).distinctBy { it.data }.toMutableList()
+            (directEpisodes + seasonEpisodes)
+                .distinctBy { it.data }
+                .toMutableList()
         ) {
             applyTmdbMetadata(meta, poster)
         }
@@ -703,19 +965,29 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val fileLink = rows.firstOrNull { it.isVideo }?.url
         val raw = fileLink?.let { displayNameFromUrl(it) } ?: rawName
 
-        return newMovieLoadResponse(cleanTitle(raw), url, TvType.Movie, fileLink ?: url) {
+        return newMovieLoadResponse(
+            cleanTitle(raw),
+            url,
+            TvType.Movie,
+            fileLink ?: url
+        ) {
             applyTmdbMetadata(meta, poster)
         }
     }
 
-    private suspend fun fetchSeasonEpisodes(url: String, seasonNumber: Int): List<Episode> =
-        fetchDirectory(url).filter { it.isVideo }.mapIndexed { index, row ->
-            newEpisode(row.url) {
-                this.name = row.name
-                this.season = seasonNumber
-                this.episode = index + 1
+    private suspend fun fetchSeasonEpisodes(
+        url: String,
+        seasonNumber: Int
+    ): List<Episode> =
+        fetchDirectory(url)
+            .filter { it.isVideo }
+            .mapIndexed { index, row ->
+                newEpisode(row.url) {
+                    this.name = row.name
+                    this.season = seasonNumber
+                    this.episode = index + 1
+                }
             }
-        }
 
     // ───────────── VIDEO LINKS ─────────────
 
@@ -726,7 +998,12 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         quality: Int
     ) {
         callback(
-            newExtractorLink(this.name, displayName, url = url, type = ExtractorLinkType.VIDEO) {
+            newExtractorLink(
+                this.name,
+                displayName,
+                url = url,
+                type = ExtractorLinkType.VIDEO
+            ) {
                 this.quality = quality
             }
         )
@@ -745,25 +1022,36 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 val videoUrl = if (isVideoUrl(variant.url)) {
                     variant.url
                 } else {
-                    fetchDirectory(variant.url).firstOrNull { it.isVideo }?.url
+                    fetchDirectory(variant.url)
+                        .firstOrNull { it.isVideo }
+                        ?.url
                 } ?: continue
 
-                val quality = variant.quality.takeIf { it != Qualities.Unknown.value }
+                val quality = variant.quality
+                    .takeIf { it != Qualities.Unknown.value }
                     ?: detectQuality(videoUrl)
                     ?: Qualities.Unknown.value
 
-                emitVideoLink(callback, this.name, videoUrl, quality)
+                emitVideoLink(
+                    callback,
+                    this.name,
+                    videoUrl,
+                    quality
+                )
             }
+
             return true
         }
 
         val raw = displayNameFromUrl(data)
+
         emitVideoLink(
             callback,
             cleanTitle(raw),
             data,
             detectQuality(raw) ?: Qualities.Unknown.value
         )
+
         return true
     }
 }
