@@ -1,4 +1,3 @@
-
 name: Build
 
 on:
@@ -89,6 +88,21 @@ jobs:
           PY
           done
 
+      - name: Update DhakaFlix Cache Version
+        working-directory: src
+        run: |
+          set -e
+
+          CACHE_VERSION="dhakaflix-$(TZ=Asia/Dhaka date +%s)"
+
+          FILE="BdixDhakaFlix/src/main/kotlin/com/redowan/BdixDhakaFlix14Provider.kt"
+
+          sed -i -E \
+            "s/(const val CACHE_VERSION = \")dhakaflix-[0-9]+(\")/\1${CACHE_VERSION}\2/" \
+            "$FILE"
+
+          grep 'const val CACHE_VERSION' "$FILE"
+
       - name: Build Plugins
         working-directory: src
         run: |
@@ -125,7 +139,9 @@ jobs:
             git config user.email "actions@github.com"
             git config user.name "GitHub Actions"
 
-            git add -- '*/build.gradle.kts'
+            git add -- '*/build.gradle.kts' \
+              'BdixDhakaFlix/src/main/kotlin/com/redowan/BdixDhakaFlix14Provider.kt'
+
             git commit -m "Increment plugin versions"
             git push
           fi
