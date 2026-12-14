@@ -270,12 +270,18 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val link = selectFirst("td.fb-n > a") ?: return null
         val href = link.attr("href")
         if (href.isBlank()) return null
+    
+        val isFolder = selectFirst("td.fb-i > img")?.attr("alt")
+            ?.equals("folder", true) == true
+    
+        // Skip non-folder, non-video files (ReadMe.txt, *.nfo, sample images, etc.)
+        if (!isFolder && !Patterns.video.containsMatchIn(href)) return null
+    
         return DirEntry(
             name = link.text().trim(),
             href = href,
             url = toAbsoluteUrl(origin, href),
-            isFolder = selectFirst("td.fb-i > img")?.attr("alt")
-                ?.equals("folder", true) == true,
+            isFolder = isFolder,
             date = selectFirst("td.fb-d")?.text()?.trim().orEmpty(),
             origin = origin,
             qualityHint = hint
