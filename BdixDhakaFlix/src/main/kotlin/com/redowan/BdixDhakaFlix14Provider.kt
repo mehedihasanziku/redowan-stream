@@ -683,15 +683,17 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         item: DirEntry
     ): SearchResponse? {
         if (item.name.isBlank()) return null
-
+    
         val cleaned = cleanTitle(item.name)
-
+    
         if (item.isVideo) {
+            val poster = fetchLocalPoster(item.url)
+    
             return newMovieSearchResponse(cleaned, item.url, TvType.Movie) {
-                this.posterUrl = fetchLocalPoster(item.url)
+                this.posterUrl = poster
             }
         }
-
+    
         return buildFolderCard(
             item.name,
             item.url,
