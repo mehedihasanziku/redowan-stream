@@ -238,12 +238,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     private val tmdbCache = ConcurrentHashMap<String, TmdbItem>()
 
-    // in-memory category cache (fallback path)
     private val categoryCache = ConcurrentHashMap<String, CachedCategory>()
     private val categoryTtlMs = 30 * 60 * 1000L
     private data class CachedCategory(val groups: List<List<DirEntry>>, val at: Long)
 
-    // published index (via PHP)
     private var indexFile: IndexFile? = null
     private var indexAt: Long = 0L
     private val indexTtlMs = 60 * 60 * 1000L
@@ -427,9 +425,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     }
 
-    private fun requestNameFor(data: String): String =
-        mainPage.values.firstOrNull { it.data == data }?.name ?: data
-
     private suspend fun buildIndexEntry(groups: List<List<DirEntry>>): List<IndexGroup> =
         coroutineScope {
             groups.map { group ->
@@ -463,11 +458,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     // ───────────── CATEGORY GROUPS (index → memory → live) ─────────────
 
-    private suspend fun getCategoryGroups(data: String): List<List<DirEntry>> {
+    private suspend fun getCategoryGroups(name: String, data: String): List<List<DirEntry>> {
         // 1) published index (movies only)
         if (data != autoTvCategory) {
             val index = loadIndex()
-            val name = requestNameFor(data)
             val fromIndex = index?.categories?.get(name)
             if (!fromIndex.isNullOrEmpty()) {
                 return fromIndex.map { it.toDirEntryGroup() }
@@ -497,7 +491,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 val existing = loadIndex() ?: IndexFile()
                 val updated = existing.copy(
                     generatedAt = java.time.Instant.now().toString(),
-                    categories = existing.categories + (requestNameFor(data) to buildIndexEntry(groups))
+                    categories = existing.categories + (name to buildIndexEntry(groups))
                 )
                 publishIndex(updated)
             }
@@ -631,7 +625,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse = coroutineScope {
-        val groups = getCategoryGroups(request.data)
+        val groups = getCategoryGroups(request.name, request.data)
 
         val start = (page.coerceAtLeast(1) - 1) * pageSize
         val pageGroups = groups.drop(start).take(pageSize)
