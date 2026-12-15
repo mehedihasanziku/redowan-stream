@@ -1,3 +1,4 @@
+
 name: Build
 
 on:
@@ -9,9 +10,10 @@ on:
       - '*.md'
   workflow_dispatch:
 
+# Never allow two builds to publish simultaneously.
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+  group: publish-builds
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -38,7 +40,6 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # Cache Gradle dependencies and build outputs
       - name: Set up Gradle Cache
         uses: gradle/actions/setup-gradle@v4
 
@@ -88,47 +89,13 @@ jobs:
           PY
           done
 
-      # - name: Update DhakaFlix Cache Version
-      #   working-directory: src
-      #   run: |
-      #     set -e
-
-      #     CACHE_VERSION="dhakaflix-$(TZ=Asia/Dhaka date +%s)"
-
-      #     FILE="BdixDhakaFlix/src/main/kotlin/com/redowan/BdixDhakaFlix14Provider.kt"
-
-      #     sed -i -E \
-      #       "s/(const val CACHE_VERSION = \")dhakaflix-[0-9]+(\")/\1${CACHE_VERSION}\2/" \
-      #       "$FILE"
-
-      #     grep 'const val CACHE_VERSION' "$FILE"
-
       - name: Build Plugins
         working-directory: src
         run: |
-          chmod +x gradlew
-          ./gradlew --no-daemon --build-cache make makePluginsJson
-
-      - name: Collect Build Files
-        run: |
           set -e
+          chmod +x gradlew
 
-          find src -type f -name "*.cs3" -exec cp {} builds/ \;
-
-          cp src/build/plugins.json builds/
-
-          echo "Generated files:"
-          ls -lah builds/
-
-          if ! find builds -maxdepth 1 -type f -name "*.cs3" | grep -q .; then
-            echo "ERROR: No .cs3 files found"
-            exit 1
-          fi
-
-          if [ ! -f builds/plugins.json ]; then
-            echo "ERROR: plugins.json not found"
-            exit 1
-          fi
+          ./gradlew --no-daemon --build-cache clean make makePluginsJson
 
       - name: Commit Version Updates
         working-directory: src
@@ -146,25 +113,161 @@ jobs:
             git push
           fi
 
+      - name: Prepare and Verify Published Plugins
+        env:
+          BUILD_SHA: ${{ github.sha }}
+        run: |
+          set -e
+
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import shutil
+          from pathlib import Path
+          from urllib.parse import urlsplit, urlunsplit
+
+          src = Path("src")
+          builds = Path("builds")
+          manifest = src / "build/plugins.json"
+
+          if not manifest.is_file():
+              raise SystemExit("ERROR: plugins.json not found")
+
+          build_id = os.environ["BUILD_SHA"][:12]
+
+          data = json.loads(manifest.read_text())
+          published = 0
+
+          def process(node):
+              global published
+
+              if isinstance(node, list):
+                  for item in node:
+                      process(item)
+                  return
+
+              if not isinstance(node, dict):
+                  return
+
+              url = node.get("url")
+              file_hash = node.get("fileHash")
+              version = node.get("version")
+
+              if (
+                  isinstance(url, str)
+                  and urlsplit(url).path.lower().endswith(".cs3")
+              ):
+                  if not file_hash or version is None:
+                      raise SystemExit(
+                          f"ERROR: Missing fileHash/version for {url}"
+                      )
+
+                  original_name = Path(urlsplit(url).path).name
+
+                  matches = list(src.rglob(original_name))
+
+                  if len(matches) != 1:
+                      raise SystemExit(
+                          f"ERROR: Expected exactly one artifact named "
+                          f"{original_name}, found {len(matches)}"
+                      )
+
+                  artifact = matches[0]
+
+                  # Verify the generated manifest against the actual file.
+                  actual_hash = hashlib.sha256(
+                      artifact.read_bytes()
+                  ).hexdigest()
+
+                  expected_hash = str(file_hash).removeprefix("sha256-")
+
+                  if actual_hash.lower() != expected_hash.lower():
+                      raise SystemExit(
+                          f"ERROR: SHA-256 mismatch for {original_name}\n"
+                          f"Manifest: {expected_hash}\n"
+                          f"Actual:   {actual_hash}"
+                      )
+
+                  # Give every build an immutable, unique filename.
+                  old_path = Path(original_name)
+                  new_name = (
+                      f"{old_path.stem}-v{version}-{build_id}"
+                      f"{old_path.suffix}"
+                  )
+
+                  destination = builds / new_name
+                  shutil.copy2(artifact, destination)
+
+                  # Verify the published copy too.
+                  copied_hash = hashlib.sha256(
+                      destination.read_bytes()
+                  ).hexdigest()
+
+                  if copied_hash != actual_hash:
+                      raise SystemExit(
+                          f"ERROR: Published copy verification failed: "
+                          f"{new_name}"
+                      )
+
+                  # Update only the filename in the original URL.
+                  parts = urlsplit(url)
+                  new_path = str(
+                      Path(parts.path).with_name(new_name)
+                  )
+
+                  node["url"] = urlunsplit((
+                      parts.scheme,
+                      parts.netloc,
+                      new_path,
+                      parts.query,
+                      parts.fragment
+                  ))
+
+                  published += 1
+                  print(
+                      f"VERIFIED: {new_name} "
+                      f"SHA256={actual_hash}"
+                  )
+
+              for value in node.values():
+                  if isinstance(value, (dict, list)):
+                      process(value)
+
+          process(data)
+
+          if published == 0:
+              raise SystemExit(
+                  "ERROR: No .cs3 plugin entries found in plugins.json"
+              )
+
+          # Publish the updated manifest after all artifacts are verified.
+          (builds / "plugins.json").write_text(
+              json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+          )
+
+          print()
+          print(f"Successfully verified {published} plugin(s).")
+          print("Older versioned artifacts have been retained.")
+          PY
+
+          echo
+          echo "Published files:"
+          ls -lah builds/
+
       - name: Push Builds
         working-directory: builds
         run: |
           set -e
 
-          find . -maxdepth 1 -type f -name "*.cs3" -delete
-          rm -f plugins.json
-
-          find ../src -type f -name "*.cs3" -exec cp {} . \;
-          cp ../src/build/plugins.json .
-
           git config --local user.email "actions@github.com"
           git config --local user.name "GitHub Actions"
 
-          git add .
+          git add -A
 
           if [[ -n "$(git status --porcelain)" ]]; then
-            git commit --amend -m "Build $GITHUB_SHA" || git commit -m "Build $GITHUB_SHA"
-            git push --force
+            git commit -m "Build $GITHUB_SHA"
+            git push origin HEAD:builds
           else
             echo "No changes to push"
           fi
