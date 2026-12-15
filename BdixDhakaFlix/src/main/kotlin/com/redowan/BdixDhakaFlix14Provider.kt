@@ -21,11 +21,9 @@ import java.nio.charset.StandardCharsets
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 
-private const val INDEX_URL =
-    "https://dev-cwv-vitals.pantheonsite.io/wp-content/plugins/cooldude/dhakaflix-cache.php"
-
+private const val INDEX_URL = ""
 private const val INDEX_COOKIE = "Deterrence-Bypass=1"
-private const val DEBUG = true
+private const val DEBUG = false
 
 // ───────────────────────────── DATA MODELS ─────────────────────────────
 
