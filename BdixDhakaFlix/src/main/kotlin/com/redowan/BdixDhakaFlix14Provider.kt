@@ -325,7 +325,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val href = link.attr("href")
         if (href.isBlank()) return null
 
-        val isFolder = selectFirst("td.fb-i > img")?.attr("alt)
+        val isFolder = selectFirst("td.fb-i > img")?.attr("alt")
             ?.equals("folder", true) == true
 
         if (!isFolder && !Patterns.video.containsMatchIn(href)) return null
