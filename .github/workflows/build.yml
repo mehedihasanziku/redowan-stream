@@ -88,20 +88,20 @@ jobs:
           PY
           done
 
-      - name: Update DhakaFlix Cache Version
-        working-directory: src
-        run: |
-          set -e
+      # - name: Update DhakaFlix Cache Version
+      #   working-directory: src
+      #   run: |
+      #     set -e
 
-          CACHE_VERSION="dhakaflix-$(TZ=Asia/Dhaka date +%s)"
+      #     CACHE_VERSION="dhakaflix-$(TZ=Asia/Dhaka date +%s)"
 
-          FILE="BdixDhakaFlix/src/main/kotlin/com/redowan/BdixDhakaFlix14Provider.kt"
+      #     FILE="BdixDhakaFlix/src/main/kotlin/com/redowan/BdixDhakaFlix14Provider.kt"
 
-          sed -i -E \
-            "s/(const val CACHE_VERSION = \")dhakaflix-[0-9]+(\")/\1${CACHE_VERSION}\2/" \
-            "$FILE"
+      #     sed -i -E \
+      #       "s/(const val CACHE_VERSION = \")dhakaflix-[0-9]+(\")/\1${CACHE_VERSION}\2/" \
+      #       "$FILE"
 
-          grep 'const val CACHE_VERSION' "$FILE"
+      #     grep 'const val CACHE_VERSION' "$FILE"
 
       - name: Build Plugins
         working-directory: src
