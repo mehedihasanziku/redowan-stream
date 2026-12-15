@@ -19,6 +19,7 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 // ───────────────────────────── DATA MODELS ─────────────────────────────
 
@@ -246,6 +247,11 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private var indexAt: Long = 0L
     private val indexTtlMs = 60 * 60 * 1000L
 
+    // Accumulator for the debounced single POST.
+    private val pendingIndex = ConcurrentHashMap<String, List<IndexGroup>>()
+    private val publishTimer = AtomicReference<Job?>(null)
+    private val publishDebounceMs = 3000L
+
     override val mainPage = mainPageOf(
         "$base14/Animation Movies (1080p)/|$base14/Animation Movies/" to "Animation Movies",
         "$base14/English Movies (1080p)/|$base7/English Movies/" to "English Movies",
@@ -456,9 +462,36 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }.awaitAll().filterNotNull()
         }
 
+    private fun schedulePublish(scope: CoroutineScope) {
+        val job = scope.launch {
+            delay(publishDebounceMs)
+            val snapshot = LinkedHashMap(pendingIndex)
+            if (snapshot.isEmpty()) return@launch
+            val existing = tryOrDefault<IndexFile?>(null) {
+                app.get(
+                    INDEX_URL,
+                    headers = mapOf("Cookie" to INDEX_COOKIE),
+                    timeout = 10,
+                    cacheTime = 0
+                ).parsed<IndexFile>()
+            } ?: indexFile ?: IndexFile()
+            val merged = existing.copy(
+                generatedAt = java.time.Instant.now().toString(),
+                categories = existing.categories + snapshot
+            )
+            publishIndex(merged)
+            pendingIndex.clear()
+        }
+        publishTimer.getAndSet(job)?.cancel()
+    }
+
     // ───────────── CATEGORY GROUPS (index → memory → live) ─────────────
 
-    private suspend fun getCategoryGroups(name: String, data: String): List<List<DirEntry>> {
+    private suspend fun getCategoryGroups(
+        name: String,
+        data: String,
+        scope: CoroutineScope
+    ): List<List<DirEntry>> {
         // 1) published index (movies only)
         if (data != autoTvCategory) {
             val index = loadIndex()
@@ -485,15 +518,11 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             )
         categoryCache[data] = CachedCategory(groups, now)
 
-        // 4) seed PHP index (best-effort, movies only)
+        // 4) accumulate for debounced single POST
         if (data != autoTvCategory) {
             tryOrDefault(Unit) {
-                val existing = loadIndex() ?: IndexFile()
-                val updated = existing.copy(
-                    generatedAt = java.time.Instant.now().toString(),
-                    categories = existing.categories + (name to buildIndexEntry(groups))
-                )
-                publishIndex(updated)
+                pendingIndex[name] = buildIndexEntry(groups)
+                schedulePublish(scope)
             }
         }
         return groups
@@ -625,7 +654,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse = coroutineScope {
-        val groups = getCategoryGroups(request.name, request.data)
+        val groups = getCategoryGroups(request.name, request.data, this)
 
         val start = (page.coerceAtLeast(1) - 1) * pageSize
         val pageGroups = groups.drop(start).take(pageSize)
