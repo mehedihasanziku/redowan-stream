@@ -1,4 +1,3 @@
-
 package com.redowanNewziku
 
 import com.fasterxml.jackson.annotation.JsonProperty
@@ -479,7 +478,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             entries.map { entry ->
                 async {
                     if (entry.isFolder && entry.name.contains("collection", true)) {
-                        val page = fetchDirectoryPage(entry.url, entry.qualityHint)
+                        val page = fetchDirectoryPage(entry.url)
                         page.rows
                             .filter { !it.isFolder && it.isVideo }
                             .map {
@@ -517,6 +516,11 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private suspend fun getCategoryGroups(data: String): List<List<DirEntry>> {
         val inspect = data.contains(
             "$base7/Kolkata Bangla Movies/",
+            ignoreCase = true
+        )
+
+        val isForeignLanguage = data.contains(
+            "$base7/Foreign Language Movies/",
             ignoreCase = true
         )
 
@@ -558,8 +562,20 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             inspect
         )
 
+        val foldersToExpand = if (isForeignLanguage) {
+            sourced.filter { it.isFolder }
+        } else {
+            yearFolders
+        }
+
+        val entriesToKeep = if (isForeignLanguage) {
+            sourced.filter { !it.isFolder }
+        } else {
+            directPosts
+        }
+
         val allPosts = (
-            directPosts + fetchAllChildren(yearFolders, inspect)
+            entriesToKeep + fetchAllChildren(foldersToExpand, inspect)
         ).distinctBy { it.url }
 
         remoteLog(
