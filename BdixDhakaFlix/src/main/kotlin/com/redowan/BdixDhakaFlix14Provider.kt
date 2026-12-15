@@ -273,6 +273,11 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     }
 
+    private fun categoryLogTag(categoryName: String, action: String): String {
+        val cleanName = categoryName.filterNot { it.isWhitespace() }
+        return "${cleanName}_$action"
+    }
+
     // ───────────── URL / TYPE HELPERS ─────────────
 
     private fun toAbsoluteUrl(origin: String, href: String): String = when {
@@ -340,7 +345,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     private suspend fun fetchDirectoryPage(
         url: String,
-        hint: Int? = detectQuality(url)
+        hint: Int? = detectQuality(url),
+        categoryName: String = "DEBUG"
     ): DirPage {
         try {
             val response = app.get(url)
@@ -359,7 +365,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 VIDEOS: ${rows.count { it.isVideo }}
                 NAMES: ${rows.joinToString(" | ") { it.name }}
                 """.trimIndent(),
-                "CATEGORY_FETCH"
+                categoryLogTag(categoryName, "FETCH")
             )
 
             return DirPage(rows, poster)
@@ -373,7 +379,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 ERROR TYPE: ${e::class.java.name}
                 ERROR: ${e.message}
                 """.trimIndent(),
-                "CATEGORY_ERROR"
+                categoryLogTag(categoryName, "ERROR")
             )
 
             return DirPage(emptyList(), null)
@@ -386,23 +392,25 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     ): List<DirEntry> = fetchDirectoryPage(url, hint).rows
 
     private suspend fun fetchAllChildren(
-        folders: List<DirEntry>
+        folders: List<DirEntry>,
+        categoryName: String = "DEBUG"
     ): List<DirEntry> = coroutineScope {
         folders.map { folder ->
             async {
                 remoteLog(
                     "START | ${folder.name} | ${folder.url}",
-                    "CATEGORY_EXPAND"
+                    categoryLogTag(categoryName, "EXPAND")
                 )
 
                 val page = fetchDirectoryPage(
                     folder.url,
-                    folder.qualityHint
+                    folder.qualityHint,
+                    categoryName
                 )
 
                 remoteLog(
                     "DONE | ${folder.name} | ROWS=${page.rows.size}",
-                    "CATEGORY_EXPAND"
+                    categoryLogTag(categoryName, "EXPAND")
                 )
 
                 page.rows.map {
@@ -412,27 +420,36 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }.awaitAll().flatten()
     }
 
-    private suspend fun fetchAllTvSeriesFolders(): List<DirEntry> =
+    private suspend fun fetchAllTvSeriesFolders(
+        categoryName: String
+    ): List<DirEntry> =
         fetchAllChildren(
             fetchDirectory(tvSeriesRoot).filter {
                 it.isFolder && it.name.startsWith("TV Series", true)
-            }
+            },
+            categoryName
         )
 
-    private suspend fun fetchCategoryEntries(data: String): List<DirEntry> =
+    private suspend fun fetchCategoryEntries(
+        data: String,
+        categoryName: String
+    ): List<DirEntry> =
         coroutineScope {
             if (data == autoTvCategory) {
-                fetchAllTvSeriesFolders()
+                fetchAllTvSeriesFolders(categoryName)
             } else {
                 data.split("|").filter { it.isNotBlank() }
                     .map { url ->
                         async {
                             remoteLog(
                                 "ROOT FETCH | $url",
-                                "CATEGORY_ROOT"
+                                categoryLogTag(categoryName, "FETCH")
                             )
 
-                            val page = fetchDirectoryPage(url)
+                            val page = fetchDirectoryPage(
+                                url,
+                                categoryName = categoryName
+                            )
 
                             remoteLog(
                                 """
@@ -451,7 +468,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                                     }.joinToString(" | ") { it.name }
                                 }
                                 """.trimIndent(),
-                                "CATEGORY_ROOT"
+                                categoryLogTag(categoryName, "FETCH")
                             )
 
                             page.rows.map {
@@ -504,7 +521,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     // ───────────── CATEGORY GROUPS (memory → live) ─────────────
 
-    private suspend fun getCategoryGroups(data: String): List<List<DirEntry>> {
+    private suspend fun getCategoryGroups(
+        data: String,
+        categoryName: String
+    ): List<List<DirEntry>> {
         val isForeignLanguage = data.contains(
             "$base7/Foreign Language Movies/",
             ignoreCase = true
@@ -516,7 +536,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             if (now - it.at < categoryTtlMs) {
                 remoteLog(
                     "CATEGORY CACHE HIT | GROUPS=${it.groups.size}",
-                    "CATEGORY_CACHE"
+                    categoryLogTag(categoryName, "CACHE")
                 )
                 return it.groups
             }
@@ -524,11 +544,11 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
         remoteLog(
             "CATEGORY CACHE MISS | Starting live inspection",
-            "CATEGORY_CACHE"
+            categoryLogTag(categoryName, "CACHE")
         )
 
         // 2) live walk
-        val sourced = fetchCategoryEntries(data)
+        val sourced = fetchCategoryEntries(data, categoryName)
 
         val (yearFolders, directPosts) = sourced.partition {
             it.isFolder && Patterns.yearFolder.matches(it.name)
@@ -542,7 +562,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             DIRECT POSTS: ${directPosts.size}
             YEARS: ${yearFolders.joinToString(" | ") { it.name }}
             """.trimIndent(),
-            "CATEGORY_PARTITION"
+            categoryLogTag(categoryName, "PARTITION")
         )
 
         val foldersToExpand = if (isForeignLanguage) {
@@ -558,12 +578,12 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
 
         val allPosts = (
-            entriesToKeep + fetchAllChildren(foldersToExpand)
+            entriesToKeep + fetchAllChildren(foldersToExpand, categoryName)
         ).distinctBy { it.url }
 
         remoteLog(
             "ALL CHILDREN RESULT | ENTRIES=${allPosts.size}",
-            "CATEGORY_RESULT"
+            categoryLogTag(categoryName, "RESULT")
         )
 
         val groups = groupEntries(flattenCollectionFolders(allPosts))
@@ -574,7 +594,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
         remoteLog(
             "FINAL GROUPS | ${groups.size}",
-            "CATEGORY_RESULT"
+            categoryLogTag(categoryName, "RESULT")
         )
 
         categoryCache[data] = CachedCategory(groups, now)
@@ -712,7 +732,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse = coroutineScope {
-        val groups = getCategoryGroups(request.data)
+        val groups = getCategoryGroups(request.data, request.name)
 
         val start = (page.coerceAtLeast(1) - 1) * pageSize
         val pageGroups = groups.drop(start).take(pageSize)
