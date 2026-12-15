@@ -247,7 +247,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private var indexAt: Long = 0L
     private val indexTtlMs = 60 * 60 * 1000L
 
-    // Accumulator for the debounced single POST.
+    // Background publish plumbing — independent of request coroutine.
+    private val publishScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val pendingIndex = ConcurrentHashMap<String, List<IndexGroup>>()
     private val publishTimer = AtomicReference<Job?>(null)
     private val publishDebounceMs = 3000L
@@ -462,8 +463,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }.awaitAll().filterNotNull()
         }
 
-    private fun schedulePublish(scope: CoroutineScope) {
-        val job = scope.launch {
+    private fun schedulePublish() {
+        val job = publishScope.launch {
             delay(publishDebounceMs)
             val snapshot = LinkedHashMap(pendingIndex)
             if (snapshot.isEmpty()) return@launch
@@ -489,8 +490,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     private suspend fun getCategoryGroups(
         name: String,
-        data: String,
-        scope: CoroutineScope
+        data: String
     ): List<List<DirEntry>> {
         // 1) published index (movies only)
         if (data != autoTvCategory) {
@@ -505,7 +505,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val now = System.currentTimeMillis()
         categoryCache[data]?.let { if (now - it.at < categoryTtlMs) return it.groups }
 
-        // 3) live walk
+        // 3) live walk — served immediately, no waiting on publish
         val sourced = fetchCategoryEntries(data)
         val (yearFolders, directPosts) = sourced.partition {
             it.isFolder && Patterns.yearFolder.matches(it.name)
@@ -518,11 +518,13 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             )
         categoryCache[data] = CachedCategory(groups, now)
 
-        // 4) accumulate for debounced single POST
+        // 4) accumulate + debounce-publish in the background
         if (data != autoTvCategory) {
-            tryOrDefault(Unit) {
-                pendingIndex[name] = buildIndexEntry(groups)
-                schedulePublish(scope)
+            publishScope.launch {
+                tryOrDefault(Unit) {
+                    pendingIndex[name] = buildIndexEntry(groups)
+                    schedulePublish()
+                }
             }
         }
         return groups
@@ -654,7 +656,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse = coroutineScope {
-        val groups = getCategoryGroups(request.name, request.data, this)
+        val groups = getCategoryGroups(request.name, request.data)
 
         val start = (page.coerceAtLeast(1) - 1) * pageSize
         val pageGroups = groups.drop(start).take(pageSize)
