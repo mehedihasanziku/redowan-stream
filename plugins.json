@@ -1,30 +1,30 @@
 [
-    {
-        "url": "https://raw.githubusercontent.com/mehedihasanziku/redowan-stream/builds/BdixDhakaFlix.cs3",
-        "status": 1,
-        "version": 6,
-        "name": "BdixDhakaFlix",
-        "internalName": "BdixDhakaFlix",
-        "authors": [
-            "Redowan"
-        ],
-        "description": "Dhaka Flix BDIX Provider",
-        "fileSize": 74824,
-        "repositoryUrl": "https://github.com/mehedihasanziku/redowan-stream",
-        "language": "bn",
-        "tvTypes": [
-            "Movie",
-            "TvSeries",
-            "Anime",
-            "AnimeMovie",
-            "OVA",
-            "Cartoon",
-            "AsianDrama",
-            "Others",
-            "Documentary"
-        ],
-        "iconUrl": "https://raw.githubusercontent.com/mehedihasanziku/redowan-stream/refs/heads/master/BdixDhakaFlix/icon.jpg",
-        "apiVersion": 1,
-        "fileHash": "sha256-8ffff79b262db17be70eb45d6a97e95208db42d60d43d0f7b942d7529d6ea55b"
-    }
+  {
+    "url": "https://raw.githubusercontent.com/mehedihasanziku/redowan-stream/builds/BdixDhakaFlix-v7-774354756071.cs3",
+    "status": 1,
+    "version": 7,
+    "name": "BdixDhakaFlix",
+    "internalName": "BdixDhakaFlix",
+    "authors": [
+      "Redowan"
+    ],
+    "description": "Dhaka Flix BDIX Provider",
+    "fileSize": 74823,
+    "repositoryUrl": "https://github.com/mehedihasanziku/redowan-stream",
+    "language": "bn",
+    "tvTypes": [
+      "Movie",
+      "TvSeries",
+      "Anime",
+      "AnimeMovie",
+      "OVA",
+      "Cartoon",
+      "AsianDrama",
+      "Others",
+      "Documentary"
+    ],
+    "iconUrl": "https://raw.githubusercontent.com/mehedihasanziku/redowan-stream/refs/heads/master/BdixDhakaFlix/icon.jpg",
+    "apiVersion": 1,
+    "fileHash": "sha256-a8ffa7e130391771537ed558990d356bf303926f147725b857e5393df27aab85"
+  }
 ]
