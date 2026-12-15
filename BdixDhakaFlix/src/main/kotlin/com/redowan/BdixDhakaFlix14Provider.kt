@@ -1,4 +1,6 @@
+
 package com.redowanNewziku
+
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.LoadResponse.Companion.addActors
@@ -19,6 +21,11 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
+
+private const val INDEX_URL =
+    "https://dev-cwv-vitals.pantheonsite.io/wp-content/plugins/cooldude/dhakaflix-cache.php"
+
+private const val INDEX_COOKIE = "Deterrence-Bypass=1"
 
 // ───────────────────────────── DATA MODELS ─────────────────────────────
 
@@ -84,7 +91,7 @@ private data class Server(val base: String, val id: String)
 // ───────────────────────────── PATTERNS / PURE HELPERS ─────────────────────────────
 
 private object Patterns {
-    val yearFolder = Regex("""^\(?\d{4}\)?(?:\s*.*)?$""")
+    val yearFolder = Regex("""^\(?\d{4}\)?(?:\s.*)?$""")
     val video = Regex("""(?i)\.(mkv|mp4)(?:$|[?#])""")
     val image = Regex("""(?i)\.(png|jpe?g)(?:$|[?#])""")
     val quality = Regex("""(?i)(2160p|1440p|1080p|720p|576p|480p|360p|240p|144p|4k)""")
@@ -94,7 +101,7 @@ private object Patterns {
 
     val titleRules: List<Pair<Regex, String>> = listOf(
         Regex("""(?i)\.(mkv|mp4|avi|mov)$""") to "",
-        Regex("""^\d{1,4}\s*[\.\-_]\s*""") to "",
+        Regex("""^\d{1,4}\s*[.\-_]\s*""") to "",
         Regex("""\s*[\(\[]((?:19|20)\d{2})[\)\]].*$""") to " | Y:$1",
         Regex("""(?i)\b(480p|576p|720p|1080p|1440p|2160p|4k|8k|uhd|hdr10\+?|hdr|dv|dolby[ ._-]?vision)\b.*$""") to "",
         Regex("""(?i)\b(x264|x265|h264|h265|hevc|av1|10bit|8bit|bluray|blu[ ._-]?ray|brrip|bdrip|webrip|web[ ._-]?dl|hdtv|dvdrip)\b.*$""") to "",
@@ -232,12 +239,38 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         "$base14/Hindi Movies/" to "Hindi Movies",
         "$base14/SOUTH INDIAN MOVIES/Hindi Dubbed/" to "South Movies Hindi Dubbed",
         "$base14/SOUTH INDIAN MOVIES/South Movies/" to "South Movies",
-        // "$base14/IMDb Top-250 Movies/" to "IMDb Top-250 Movies",        
+        // "$base14/IMDb Top-250 Movies/" to "IMDb Top-250 Movies",
         "$base14/KOREAN TV %26 WEB Series/" to "Korean TV & WEB Series",
         "$base7/Kolkata Bangla Movies/" to "Kolkata Bangla Movies",
         "$base7/Foreign Language Movies/" to "Foreign Language Movies",
         autoTvCategory to "TV Series"
     )
+
+    // ───────────── REMOTE LOGGING ─────────────
+
+    private suspend fun remoteLog(
+        message: String,
+        tag: String = "DEBUG",
+        enabled: Boolean = false
+    ) {
+        if (!enabled) return
+
+        try {
+            app.post(
+                INDEX_URL,
+                data = mapOf(
+                    "action" to "remote_log",
+                    "tag" to tag,
+                    "message" to message
+                ),
+                headers = mapOf("Cookie" to INDEX_COOKIE)
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Ignore remote logging failures.
+        }
+    }
 
     // ───────────── URL / TYPE HELPERS ─────────────
 
@@ -304,14 +337,47 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     private suspend fun fetchDirectoryPage(
         url: String,
-        hint: Int? = detectQuality(url)
-    ): DirPage = tryOrDefault(DirPage(emptyList(), null)) {
-        val doc = app.get(url).document
-        val origin = originFromUrl(url)
-        DirPage(
-            rows = parseDirectoryRows(doc, origin, hint),
-            poster = choosePosterUrl(doc.imageLinks(), origin)
-        )
+        hint: Int? = detectQuality(url),
+        inspect: Boolean = false
+    ): DirPage {
+        try {
+            val response = app.get(url)
+            val doc = response.document
+            val origin = originFromUrl(url)
+            val rows = parseDirectoryRows(doc, origin, hint)
+            val poster = choosePosterUrl(doc.imageLinks(), origin)
+
+            remoteLog(
+                """
+                URL: $url
+                HTTP: ${response.code}
+                TITLE: ${doc.title()}
+                ROWS: ${rows.size}
+                FOLDERS: ${rows.count { it.isFolder }}
+                VIDEOS: ${rows.count { it.isVideo }}
+                NAMES: ${rows.joinToString(" | ") { it.name }}
+                """.trimIndent(),
+                "KOLKATA_FETCH",
+                inspect
+            )
+
+            return DirPage(rows, poster)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            remoteLog(
+                """
+                FETCH FAILED
+                URL: $url
+                ERROR TYPE: ${e::class.java.name}
+                ERROR: ${e.message}
+                """.trimIndent(),
+                "KOLKATA_ERROR",
+                inspect
+            )
+
+            return DirPage(emptyList(), null)
+        }
     }
 
     private suspend fun fetchDirectory(
@@ -319,32 +385,90 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         hint: Int? = detectQuality(url)
     ): List<DirEntry> = fetchDirectoryPage(url, hint).rows
 
-    private suspend fun fetchAllChildren(folders: List<DirEntry>): List<DirEntry> = coroutineScope {
+    private suspend fun fetchAllChildren(
+        folders: List<DirEntry>,
+        inspect: Boolean = false
+    ): List<DirEntry> = coroutineScope {
         folders.map { folder ->
             async {
-                val page = fetchDirectoryPage(folder.url, folder.qualityHint)
-                page.rows.map { it.copy(posterOverride = it.posterOverride ?: page.poster) }
+                remoteLog(
+                    "START | ${folder.name} | ${folder.url}",
+                    "KOLKATA_EXPAND",
+                    inspect
+                )
+
+                val page = fetchDirectoryPage(
+                    folder.url,
+                    folder.qualityHint,
+                    inspect
+                )
+
+                remoteLog(
+                    "DONE | ${folder.name} | ROWS=${page.rows.size}",
+                    "KOLKATA_EXPAND",
+                    inspect
+                )
+
+                page.rows.map {
+                    it.copy(posterOverride = it.posterOverride ?: page.poster)
+                }
             }
         }.awaitAll().flatten()
     }
 
     private suspend fun fetchAllTvSeriesFolders(): List<DirEntry> =
         fetchAllChildren(
-            fetchDirectory(tvSeriesRoot).filter { it.isFolder && it.name.startsWith("TV Series", true) }
+            fetchDirectory(tvSeriesRoot).filter {
+                it.isFolder && it.name.startsWith("TV Series", true)
+            }
         )
 
-    private suspend fun fetchCategoryEntries(data: String): List<DirEntry> = coroutineScope {
+    private suspend fun fetchCategoryEntries(
+        data: String,
+        inspect: Boolean = false
+    ): List<DirEntry> = coroutineScope {
         if (data == autoTvCategory) {
             fetchAllTvSeriesFolders()
         } else {
             data.split("|").filter { it.isNotBlank() }
                 .map { url ->
                     async {
-                        val page = fetchDirectoryPage(url)
-                        page.rows.map { it.copy(posterOverride = it.posterOverride ?: page.poster) }
+                        remoteLog(
+                            "ROOT FETCH | $url",
+                            "KOLKATA_ROOT",
+                            inspect
+                        )
+
+                        val page = fetchDirectoryPage(url, inspect = inspect)
+
+                        remoteLog(
+                            """
+                            ROOT RESULT
+                            URL: $url
+                            ROWS: ${page.rows.size}
+                            FOLDERS: ${page.rows.count { it.isFolder }}
+                            YEAR FOLDERS: ${
+                                page.rows.filter {
+                                    it.isFolder && Patterns.yearFolder.matches(it.name)
+                                }.joinToString(" | ") { it.name }
+                            }
+                            OTHER FOLDERS: ${
+                                page.rows.filter {
+                                    it.isFolder && !Patterns.yearFolder.matches(it.name)
+                                }.joinToString(" | ") { it.name }
+                            }
+                            """.trimIndent(),
+                            "KOLKATA_ROOT",
+                            inspect
+                        )
+
+                        page.rows.map {
+                            it.copy(posterOverride = it.posterOverride ?: page.poster)
+                        }
                     }
                 }
-                .awaitAll().flatten()
+                .awaitAll()
+                .flatten()
         }
     }
 
@@ -389,21 +513,71 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     // ───────────── CATEGORY GROUPS (memory → live) ─────────────
 
     private suspend fun getCategoryGroups(data: String): List<List<DirEntry>> {
+        val inspect = data.contains(
+            "$base7/Kolkata Bangla Movies/",
+            ignoreCase = true
+        )
+
         // 1) memory cache
         val now = System.currentTimeMillis()
-        categoryCache[data]?.let { if (now - it.at < categoryTtlMs) return it.groups }
+        categoryCache[data]?.let {
+            if (now - it.at < categoryTtlMs) {
+                remoteLog(
+                    "CATEGORY CACHE HIT | GROUPS=${it.groups.size}",
+                    "KOLKATA_CACHE",
+                    inspect
+                )
+                return it.groups
+            }
+        }
+
+        remoteLog(
+            "CATEGORY CACHE MISS | Starting live inspection",
+            "KOLKATA_CACHE",
+            inspect
+        )
 
         // 2) live walk
-        val sourced = fetchCategoryEntries(data)
+        val sourced = fetchCategoryEntries(data, inspect)
+
         val (yearFolders, directPosts) = sourced.partition {
             it.isFolder && Patterns.yearFolder.matches(it.name)
         }
-        val allPosts = (directPosts + fetchAllChildren(yearFolders)).distinctBy { it.url }
+
+        remoteLog(
+            """
+            PARTITION RESULT
+            TOTAL: ${sourced.size}
+            YEAR FOLDERS: ${yearFolders.size}
+            DIRECT POSTS: ${directPosts.size}
+            YEARS: ${yearFolders.joinToString(" | ") { it.name }}
+            """.trimIndent(),
+            "KOLKATA_PARTITION",
+            inspect
+        )
+
+        val allPosts = (
+            directPosts + fetchAllChildren(yearFolders, inspect)
+        ).distinctBy { it.url }
+
+        remoteLog(
+            "ALL CHILDREN RESULT | ENTRIES=${allPosts.size}",
+            "KOLKATA_RESULT",
+            inspect
+        )
+
         val groups = groupEntries(flattenCollectionFolders(allPosts))
             .sortedWith(
                 compareBy<List<DirEntry>> { yearRank(groupYear(it)) }
                     .thenByDescending { groupDate(it) }
             )
+
+        remoteLog(
+            "FINAL GROUPS | ${groups.size}",
+            "KOLKATA_RESULT",
+            inspect
+        )
+
         categoryCache[data] = CachedCategory(groups, now)
         return groups
     }
@@ -495,8 +669,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             val fromCollection = items.any { it.fromCollection }
 
             val poster = items.firstNotNullOfOrNull { it.posterOverride }
-                ?: fetchLocalPoster(variants.firstOrNull { !isVideoUrl(it.url) }?.url
-                    ?: variants.first().url)
+                ?: fetchLocalPoster(
+                    variants.firstOrNull { !isVideoUrl(it.url) }?.url
+                        ?: variants.first().url
+                )
 
             newAnimeSearchResponse(
                 cleaned,
@@ -594,8 +770,9 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     private fun decodeGroupedData(data: String): GroupedMovieData? {
         if (!data.trimStart().startsWith("{")) return null
-        return tryOrDefault<GroupedMovieData?>(null) { AppUtils.parseJson<GroupedMovieData>(data) }
-            ?.takeIf { it.variants.isNotEmpty() }
+        return tryOrDefault<GroupedMovieData?>(null) {
+            AppUtils.parseJson<GroupedMovieData>(data)
+        }?.takeIf { it.variants.isNotEmpty() }
     }
 
     override suspend fun load(url: String): LoadResponse = coroutineScope {
@@ -604,7 +781,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         loadFolder(url)
     }
 
-    private suspend fun loadGroupedMovie(data: String, grouped: GroupedMovieData): LoadResponse {
+    private suspend fun loadGroupedMovie(
+        data: String,
+        grouped: GroupedMovieData
+    ): LoadResponse {
         val meta = fetchTmdbMetadata(grouped.title, false, fullDetails = true)
         val firstVideoUrl = grouped.variants.first().url
         val localPoster = fetchLocalPoster(firstVideoUrl)
@@ -652,7 +832,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     private suspend fun loadFolder(url: String): LoadResponse = coroutineScope {
         val rawName = displayNameFromUrl(url)
-        val origin = originFromUrl(url)
         val isTv = isTvSeriesUrl(url)
         val cleaned = cleanTitle(rawName)
 
@@ -718,7 +897,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     }
 
-    private suspend fun fetchSeasonEpisodes(url: String, seasonNumber: Int): List<Episode> =
+    private suspend fun fetchSeasonEpisodes(
+        url: String,
+        seasonNumber: Int
+    ): List<Episode> =
         fetchDirectory(url).filter { it.isVideo }.mapIndexed { index, row ->
             newEpisode(row.url) {
                 this.name = row.name
