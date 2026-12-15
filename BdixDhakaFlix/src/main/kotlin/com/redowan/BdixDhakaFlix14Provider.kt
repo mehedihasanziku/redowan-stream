@@ -19,7 +19,6 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicReference
 
 // ───────────────────────────── DATA MODELS ─────────────────────────────
 
@@ -59,23 +58,6 @@ data class GroupedMovieData(
     val title: String,
     val variants: List<PlaybackVariant>,
     val fromCollection: Boolean = false
-)
-
-data class IndexFile(
-    val version: Int = 1,
-    val generatedAt: String? = null,
-    val categories: Map<String, List<IndexGroup>> = emptyMap()
-)
-
-data class IndexGroup(
-    val key: String = "",
-    val title: String = "",
-    val year: Int? = null,
-    val isTv: Boolean = false,
-    val date: String = "",
-    val fromCollection: Boolean = false,
-    val variants: List<PlaybackVariant> = emptyList(),
-    val poster: String? = null
 )
 
 private data class DirEntry(
@@ -207,10 +189,6 @@ private fun LoadResponse.applyTmdbMetadata(meta: TmdbItem?, poster: String?) {
 // ───────────────────────────── PROVIDER ─────────────────────────────
 
 open class BdixDhakaFlix14Provider : MainAPI() {
-    companion object {
-        const val INDEX_URL = "https://dev-cwv-vitals.pantheonsite.io/wp-content/plugins/cooldude/dhakaflix-cache.php"
-        const val INDEX_COOKIE = "Deterrence-Bypass=1"
-    }
 
     override var mainUrl = "http://172.16.50.14"
     override var name = "(BDIX) DhakaFlix"
@@ -247,15 +225,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private val categoryCache = ConcurrentHashMap<String, CachedCategory>()
     private val categoryTtlMs = 30 * 60 * 1000L
     private data class CachedCategory(val groups: List<List<DirEntry>>, val at: Long)
-
-    private var indexFile: IndexFile? = null
-    private var indexAt: Long = 0L
-    private val indexTtlMs = 60 * 60 * 1000L
-
-    private val publishScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val pendingIndex = ConcurrentHashMap<String, List<IndexGroup>>()
-    private val publishTimer = AtomicReference<Job?>(null)
-    private val publishDebounceMs = 3000L
 
     override val mainPage = mainPageOf(
         "$base14/Animation Movies (1080p)/|$base14/Animation Movies/" to "Animation Movies",
@@ -415,119 +384,14 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         )
     }
 
-    // ───────────── PHP INDEX (GET / POST) ─────────────
+    // ───────────── CATEGORY GROUPS (memory → live) ─────────────
 
-    private suspend fun loadIndex(): IndexFile? {
-        val now = System.currentTimeMillis()
-        indexFile?.let { if (now - indexAt < indexTtlMs) return it }
-        val fetched = tryOrDefault<IndexFile?>(null) {
-            app.get(
-                INDEX_URL,
-                headers = mapOf("Cookie" to INDEX_COOKIE),
-                timeout = 10,
-                cacheTime = 1800
-            ).parsed<IndexFile>()
-        }
-        if (fetched != null) { indexFile = fetched; indexAt = now }
-        return indexFile
-    }
-
-    private suspend fun publishIndex(index: IndexFile) {
-        tryOrDefault(Unit) {
-            app.post(
-                INDEX_URL,
-                headers = mapOf("Cookie" to INDEX_COOKIE),
-                requestBody = index.toJson().toRequestBody("application/json".toMediaType()),
-                timeout = 15
-            )
-            indexFile = index
-            indexAt = System.currentTimeMillis()
-        }
-    }
-
-    private fun IndexGroup.toDirEntryGroup(): List<DirEntry> {
-        val origin = originFromUrl(variants.firstOrNull()?.url ?: mainUrl)
-        return variants.map { v ->
-            DirEntry(
-                name = "$title (${v.quality}p)",
-                href = v.url,
-                url = v.url,
-                isFolder = false,
-                date = date,
-                origin = origin,
-                qualityHint = v.quality,
-                fromCollection = fromCollection,
-                posterOverride = poster
-            )
-        }
-    }
-
-    private fun buildIndexEntry(groups: List<List<DirEntry>>): List<IndexGroup> =
-        groups.mapNotNull { group ->
-            val first = group.firstOrNull() ?: return@mapNotNull null
-            if (isTvSeriesUrl(first.url)) return@mapNotNull null
-            val cleaned = cleanTitle(first.name)
-            val variants = group.map {
-                PlaybackVariant(
-                    it.url,
-                    detectQuality(it.name) ?: it.qualityHint ?: Qualities.Unknown.value
-                )
-            }.distinctBy { it.url }.sortedByDescending { it.quality }
-            IndexGroup(
-                key = movieGroupKey(first),
-                title = cleaned,
-                year = yearFromName(cleaned)?.toIntOrNull(),
-                isTv = false,
-                date = groupDate(group),
-                fromCollection = group.any { it.fromCollection },
-                variants = variants,
-                poster = group.firstNotNullOfOrNull { it.posterOverride }
-            )
-        }
-
-    private fun schedulePublish() {
-        val job = publishScope.launch {
-            delay(publishDebounceMs)
-            val snapshot = LinkedHashMap(pendingIndex)
-            if (snapshot.isEmpty()) return@launch
-            val existing = tryOrDefault<IndexFile?>(null) {
-                app.get(
-                    INDEX_URL,
-                    headers = mapOf("Cookie" to INDEX_COOKIE),
-                    timeout = 10,
-                    cacheTime = 0
-                ).parsed<IndexFile>()
-            } ?: indexFile ?: IndexFile()
-            val merged = existing.copy(
-                generatedAt = java.time.Instant.now().toString(),
-                categories = existing.categories + snapshot
-            )
-            publishIndex(merged)
-            pendingIndex.clear()
-        }
-        publishTimer.getAndSet(job)?.cancel()
-    }
-
-    // ───────────── CATEGORY GROUPS (index → memory → live) ─────────────
-
-    private suspend fun getCategoryGroups(
-        name: String,
-        data: String
-    ): List<List<DirEntry>> {
-        // 1) published index (movies only)
-        if (data != autoTvCategory) {
-            val index = loadIndex()
-            val fromIndex = index?.categories?.get(name)
-            if (!fromIndex.isNullOrEmpty()) {
-                return fromIndex.map { it.toDirEntryGroup() }
-            }
-        }
-
-        // 2) memory cache
+    private suspend fun getCategoryGroups(data: String): List<List<DirEntry>> {
+        // 1) memory cache
         val now = System.currentTimeMillis()
         categoryCache[data]?.let { if (now - it.at < categoryTtlMs) return it.groups }
 
-        // 3) live walk — served immediately
+        // 2) live walk
         val sourced = fetchCategoryEntries(data)
         val (yearFolders, directPosts) = sourced.partition {
             it.isFolder && Patterns.yearFolder.matches(it.name)
@@ -539,16 +403,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                     .thenByDescending { groupDate(it) }
             )
         categoryCache[data] = CachedCategory(groups, now)
-
-        // 4) accumulate + debounce-publish in background (no poster refetch)
-        if (data != autoTvCategory) {
-            publishScope.launch {
-                tryOrDefault(Unit) {
-                    pendingIndex[name] = buildIndexEntry(groups)
-                    schedulePublish()
-                }
-            }
-        }
         return groups
     }
 
@@ -681,7 +535,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse = coroutineScope {
-        val groups = getCategoryGroups(request.name, request.data)
+        val groups = getCategoryGroups(request.data)
 
         val start = (page.coerceAtLeast(1) - 1) * pageSize
         val pageGroups = groups.drop(start).take(pageSize)
