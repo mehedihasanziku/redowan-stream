@@ -1,4 +1,3 @@
-
 name: Build
 
 on:
@@ -10,7 +9,7 @@ on:
       - '*.md'
   workflow_dispatch:
 
-# Never allow two builds to publish simultaneously.
+# Serialize all builds to prevent concurrent publishing.
 concurrency:
   group: publish-builds
   cancel-in-progress: false
@@ -113,19 +112,16 @@ jobs:
             git push
           fi
 
-      - name: Prepare and Verify Published Plugins
-        env:
-          BUILD_SHA: ${{ github.sha }}
+      - name: Verify and Prepare Plugins
         run: |
           set -e
 
           python3 - <<'PY'
           import hashlib
           import json
-          import os
           import shutil
           from pathlib import Path
-          from urllib.parse import urlsplit, urlunsplit
+          from urllib.parse import urlsplit
 
           src = Path("src")
           builds = Path("builds")
@@ -134,125 +130,104 @@ jobs:
           if not manifest.is_file():
               raise SystemExit("ERROR: plugins.json not found")
 
-          build_id = os.environ["BUILD_SHA"][:12]
-
           data = json.loads(manifest.read_text())
-          published = 0
 
-          def process(node):
-              global published
+          # Collect all plugin entries from the manifest.
+          entries = []
 
+          def walk(node):
               if isinstance(node, list):
                   for item in node:
-                      process(item)
-                  return
+                      walk(item)
+              elif isinstance(node, dict):
+                  url = node.get("url")
 
-              if not isinstance(node, dict):
-                  return
+                  if (
+                      isinstance(url, str)
+                      and urlsplit(url).path.lower().endswith(".cs3")
+                  ):
+                      entries.append(node)
 
-              url = node.get("url")
-              file_hash = node.get("fileHash")
-              version = node.get("version")
+                  for value in node.values():
+                      if isinstance(value, (dict, list)):
+                          walk(value)
 
-              if (
-                  isinstance(url, str)
-                  and urlsplit(url).path.lower().endswith(".cs3")
-              ):
-                  if not file_hash or version is None:
-                      raise SystemExit(
-                          f"ERROR: Missing fileHash/version for {url}"
-                      )
+          walk(data)
 
-                  original_name = Path(urlsplit(url).path).name
+          if not entries:
+              raise SystemExit("ERROR: No .cs3 entries found in plugins.json")
 
-                  matches = list(src.rglob(original_name))
+          # Verify every artifact before modifying the published files.
+          verified = []
 
-                  if len(matches) != 1:
-                      raise SystemExit(
-                          f"ERROR: Expected exactly one artifact named "
-                          f"{original_name}, found {len(matches)}"
-                      )
+          for entry in entries:
+              url = entry["url"]
+              filename = Path(urlsplit(url).path).name
+              expected_hash = entry.get("fileHash")
 
-                  artifact = matches[0]
-
-                  # Verify the generated manifest against the actual file.
-                  actual_hash = hashlib.sha256(
-                      artifact.read_bytes()
-                  ).hexdigest()
-
-                  expected_hash = str(file_hash).removeprefix("sha256-")
-
-                  if actual_hash.lower() != expected_hash.lower():
-                      raise SystemExit(
-                          f"ERROR: SHA-256 mismatch for {original_name}\n"
-                          f"Manifest: {expected_hash}\n"
-                          f"Actual:   {actual_hash}"
-                      )
-
-                  # Give every build an immutable, unique filename.
-                  old_path = Path(original_name)
-                  new_name = (
-                      f"{old_path.stem}-v{version}-{build_id}"
-                      f"{old_path.suffix}"
+              if not expected_hash:
+                  raise SystemExit(
+                      f"ERROR: Missing fileHash for {filename}"
                   )
 
-                  destination = builds / new_name
-                  shutil.copy2(artifact, destination)
+              matches = list(src.rglob(filename))
 
-                  # Verify the published copy too.
-                  copied_hash = hashlib.sha256(
-                      destination.read_bytes()
-                  ).hexdigest()
-
-                  if copied_hash != actual_hash:
-                      raise SystemExit(
-                          f"ERROR: Published copy verification failed: "
-                          f"{new_name}"
-                      )
-
-                  # Update only the filename in the original URL.
-                  parts = urlsplit(url)
-                  new_path = str(
-                      Path(parts.path).with_name(new_name)
+              if len(matches) != 1:
+                  raise SystemExit(
+                      f"ERROR: Expected exactly one {filename}, "
+                      f"found {len(matches)}"
                   )
 
-                  node["url"] = urlunsplit((
-                      parts.scheme,
-                      parts.netloc,
-                      new_path,
-                      parts.query,
-                      parts.fragment
-                  ))
+              artifact = matches[0]
 
-                  published += 1
-                  print(
-                      f"VERIFIED: {new_name} "
-                      f"SHA256={actual_hash}"
+              actual_hash = hashlib.sha256(
+                  artifact.read_bytes()
+              ).hexdigest()
+
+              expected_hash = str(expected_hash).removeprefix("sha256-")
+
+              if actual_hash.lower() != expected_hash.lower():
+                  raise SystemExit(
+                      f"ERROR: SHA-256 mismatch for {filename}\n"
+                      f"Expected: {expected_hash}\n"
+                      f"Actual:   {actual_hash}"
                   )
 
-              for value in node.values():
-                  if isinstance(value, (dict, list)):
-                      process(value)
+              verified.append((artifact, filename, actual_hash))
 
-          process(data)
+              print(f"VERIFIED: {filename} ({actual_hash})")
 
-          if published == 0:
-              raise SystemExit(
-                  "ERROR: No .cs3 plugin entries found in plugins.json"
-              )
+          # Only after all artifacts pass verification, clean old files.
+          for old_file in builds.glob("*.cs3"):
+              old_file.unlink()
 
-          # Publish the updated manifest after all artifacts are verified.
-          (builds / "plugins.json").write_text(
-              json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-          )
+          (builds / "plugins.json").unlink(missing_ok=True)
+
+          # Copy only the verified latest artifacts.
+          for artifact, filename, expected_hash in verified:
+              destination = builds / filename
+              shutil.copy2(artifact, destination)
+
+              copied_hash = hashlib.sha256(
+                  destination.read_bytes()
+              ).hexdigest()
+
+              if copied_hash != expected_hash:
+                  raise SystemExit(
+                      f"ERROR: Published copy mismatch: {filename}"
+                  )
+
+          # Copy the exact manifest used for verification.
+          shutil.copy2(manifest, builds / "plugins.json")
 
           print()
-          print(f"Successfully verified {published} plugin(s).")
-          print("Older versioned artifacts have been retained.")
+          print(f"Successfully verified {len(verified)} plugin(s).")
+          print("Old plugin artifacts removed.")
+          print("Only latest plugin files will be published.")
           PY
 
           echo
-          echo "Published files:"
+          echo "Files prepared for publishing:"
           ls -lah builds/
 
       - name: Push Builds
