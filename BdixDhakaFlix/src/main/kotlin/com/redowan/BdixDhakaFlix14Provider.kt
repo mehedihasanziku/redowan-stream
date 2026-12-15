@@ -230,10 +230,12 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         "$base14/Animation Movies (1080p)/|$base14/Animation Movies/" to "Animation Movies",
         "$base14/English Movies (1080p)/|$base7/English Movies/" to "English Movies",
         "$base14/Hindi Movies/" to "Hindi Movies",
-        "$base14/IMDb Top-250 Movies/" to "IMDb Top-250 Movies",
-        "$base14/SOUTH INDIAN MOVIES/Hindi Dubbed/" to "Hindi Dubbed",
+        "$base14/SOUTH INDIAN MOVIES/Hindi Dubbed/" to "South Movies Hindi Dubbed",
         "$base14/SOUTH INDIAN MOVIES/South Movies/" to "South Movies",
+        // "$base14/IMDb Top-250 Movies/" to "IMDb Top-250 Movies",        
         "$base14/KOREAN TV %26 WEB Series/" to "Korean TV & WEB Series",
+        "$base7/Kolkata Bangla Movies/" to "Kolkata Bangla Movies",
+        "$base7/Foreign Language Movies/" to "Foreign Language Movies",
         autoTvCategory to "TV Series"
     )
 
