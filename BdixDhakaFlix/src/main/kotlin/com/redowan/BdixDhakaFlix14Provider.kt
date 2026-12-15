@@ -274,11 +274,11 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     // ───────────── URL / TYPE HELPERS ─────────────
 
-    private fun toAbsoluteUrl(origin: String, href: String): String = when {
-        href.startsWith("http", true) -> href
-        href.startsWith("//") -> "http:$href"
-        href.startsWith("/") -> "$origin$href"
-        else -> "$origin/$href"
+    private fun toAbsoluteUrl(baseUrl: String, href: String): String {
+        return baseUrl.toHttpUrl()
+            .resolve(href)
+            ?.toString()
+            ?: href
     }
 
     private fun originFromUrl(url: String): String = tryOrDefault(mainUrl) {
@@ -313,7 +313,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         return DirEntry(
             name = link.text().trim(),
             href = href,
-            url = toAbsoluteUrl(origin, href),
+            url = toAbsoluteUrl(url, href),
             isFolder = isFolder,
             date = selectFirst("td.fb-d")?.text()?.trim().orEmpty(),
             origin = origin,
