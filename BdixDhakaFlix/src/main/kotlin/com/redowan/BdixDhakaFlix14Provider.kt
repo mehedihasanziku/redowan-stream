@@ -1,3 +1,4 @@
+
 package com.redowanNewziku
 
 import com.fasterxml.jackson.annotation.JsonProperty
@@ -11,8 +12,6 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.nodes.Document
@@ -20,6 +19,7 @@ import org.jsoup.nodes.Element
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 
 private const val INDEX_URL =
@@ -107,7 +107,7 @@ private object Patterns {
         Regex("""(?i)\b(480p|576p|720p|1080p|1440p|2160p|4k|8k|uhd|hdr10\+?|hdr|dv|dolby[ ._-]?vision)\b.*$""") to "",
         Regex("""(?i)\b(x264|x265|h264|h265|hevc|av1|10bit|8bit|bluray|blu[ ._-]?ray|brrip|bdrip|webrip|web[ ._-]?dl|hdtv|dvdrip)\b.*$""") to "",
         Regex("""(?i)\b(dual[ ._-]?audio|multi[ ._-]?audio|hindi|english|japanese|korean|bangla|dubbed|subbed|esub|subtitles?|aac|ac3|dts|ddp|truehd|atmos|hdhub|yify|rarbg)\b.*$""") to "",
-        Regex("""\s*[\[(].*?[\])].*""") to "",
+        Regex("""\s*[\[\(].*?[\]\)]""") to "",
         Regex("""[._]+""") to " ",
         Regex("""\s*-\s*""") to " - ",
         Regex("""\s+""") to " "
@@ -155,20 +155,20 @@ private fun yearFromName(cleaned: String): String? =
 private fun queryFromCleanTitle(cleaned: String): String =
     cleaned.replace(Regex("""\s*\|?\s*Y:(?:19|20)\d{2}\s*$"""), "").trim()
 
-private fun entryYear(entry: DirEntry): Int? {
-    yearFromName(cleanTitle(entry.name))?.toIntOrNull()?.let { return it }
+private val currentYear: Int = Calendar.getInstance().get(Calendar.YEAR)
 
-    Patterns.yearInName.find(urlDecode(entry.name))
-        ?.value?.toIntOrNull()?.let { return it }
-
-    Patterns.yearInName.find(urlDecode(entry.url))
-        ?.value?.toIntOrNull()?.let { return it }
-
-    return null
+private fun groupYear(group: List<DirEntry>): Int {
+    group.forEach { entry ->
+        yearFromName(cleanTitle(entry.name))?.toIntOrNull()?.let { return it }
+    }
+    group.forEach { entry ->
+        Patterns.yearInName.find(urlDecode(entry.url))?.value?.toIntOrNull()?.let { return it }
+        Patterns.yearInName.find(entry.date)?.value?.toIntOrNull()?.let { return it }
+    }
+    return currentYear
 }
 
-private fun groupYear(group: List<DirEntry>): Int? =
-    group.firstNotNullOfOrNull { entryYear(it) }
+private fun yearRank(year: Int): Int = currentYear - year
 
 private fun dateOnly(date: String): String =
     date.trim().substringBefore(' ').substringBefore('T')
@@ -233,17 +233,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     private val categoryCache = ConcurrentHashMap<String, CachedCategory>()
     private val categoryTtlMs = 30 * 60 * 1000L
-
-    private data class CachedCategory(
-        val mutex: Mutex = Mutex(),
-        var at: Long = System.currentTimeMillis(),
-        var initialized: Boolean = false,
-        var yearFolders: List<DirEntry> = emptyList(),
-        var nextYearIndex: Int = 0,
-        var entries: MutableList<DirEntry> = mutableListOf(),
-        var groups: List<List<DirEntry>> = emptyList(),
-        var hasMore: Boolean = true
-    )
+    private data class CachedCategory(val groups: List<List<DirEntry>>, val at: Long)
 
     override val mainPage = mainPageOf(
         "$base14/Animation Movies (1080p)/|$base14/Animation Movies/" to "Animation Movies",
@@ -309,13 +299,11 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         tvSeriesKeywords.any { decoded.contains(it, true) }
     }
 
-    // Group by normalized title without forcing unknown-year entries
-    // into separate groups from entries that have a known year.
-    private fun movieGroupTitle(entry: DirEntry): String {
+    private fun movieGroupKey(entry: DirEntry): String {
         val cleaned = cleanTitle(entry.name)
-        return queryFromCleanTitle(cleaned)
-            .lowercase()
-            .replace(Patterns.nonAlnum, "")
+        val title = queryFromCleanTitle(cleaned).lowercase().replace(Patterns.nonAlnum, "")
+        val year = yearFromName(cleaned).orEmpty()
+        return "$title|$year"
     }
 
     // ───────────── DIRECTORY PARSING / FETCHING ─────────────
@@ -416,7 +404,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
                 val page = fetchDirectoryPage(
                     folder.url,
-                    folder.qualityHint ?: detectQuality(folder.url),
+                    folder.qualityHint,
                     categoryName
                 )
 
@@ -515,61 +503,11 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }.awaitAll().flatten().distinctBy { it.url }
         }
 
-    private fun groupEntries(entries: List<DirEntry>): List<List<DirEntry>> {
-        val result = mutableListOf<List<DirEntry>>()
-
-        // Keep TV entries separate, as before.
-        entries.filter { isTvSeriesUrl(it.url) }
-            .groupBy { it.url }
+    private fun groupEntries(entries: List<DirEntry>): List<List<DirEntry>> =
+        entries
+            .groupBy { if (isTvSeriesUrl(it.url)) "TV:${it.url}" else "MOVIE:${movieGroupKey(it)}" }
             .values
-            .forEach { result += it.distinctBy { entry -> entry.url } }
-
-        // Group movie entries by normalized title first.
-        val movieBuckets = entries
-            .filterNot { isTvSeriesUrl(it.url) }
-            .groupBy { movieGroupTitle(it) }
-
-        for ((_, bucket) in movieBuckets) {
-            val yearGroups = bucket
-                .filter { entryYear(it) != null }
-                .groupBy { entryYear(it)!! }
-
-            val unknownYear = bucket.filter { entryYear(it) == null }
-
-            when (yearGroups.size) {
-                0 -> {
-                    result += bucket.distinctBy { it.url }
-                }
-
-                1 -> {
-                    // One known year: merge unknown-year entries into it.
-                    result += (
-                        yearGroups.values.first() + unknownYear
-                    ).distinctBy { it.url }
-                }
-
-                else -> {
-                    // Multiple known years: keep each release separate.
-                    yearGroups.values.forEach {
-                        result += it.distinctBy { entry -> entry.url }
-                    }
-
-                    // Do not guess which release unknown-year entries belong to.
-                    if (unknownYear.isNotEmpty()) {
-                        result += unknownYear.distinctBy { it.url }
-                    }
-                }
-            }
-        }
-
-        return result
-    }
-
-    private fun sortGroups(groups: List<List<DirEntry>>): List<List<DirEntry>> =
-        groups.sortedWith(
-            compareByDescending<List<DirEntry>> { groupYear(it) ?: Int.MIN_VALUE }
-                .thenByDescending { groupDate(it) }
-        )
+            .map { group -> group.distinctBy { it.url } }
 
     // ───────────── POSTERS ─────────────
 
@@ -581,180 +519,86 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         )
     }
 
-    // ───────────── CATEGORY GROUPS (PROGRESSIVE YEAR LOADING) ─────────────
+    // ───────────── CATEGORY GROUPS (memory → live) ─────────────
 
     private suspend fun getCategoryGroups(
         data: String,
-        categoryName: String,
-        page: Int
-    ): Pair<List<List<DirEntry>>, Boolean> {
+        categoryName: String
+    ): List<List<DirEntry>> {
         val isForeignLanguage = data.contains(
             "$base7/Foreign Language Movies/",
             ignoreCase = true
         )
 
+        // 1) memory cache
         val now = System.currentTimeMillis()
-
-        val state = categoryCache.compute(data) { _, old ->
-            if (old == null || now - old.at >= categoryTtlMs) {
-                CachedCategory()
-            } else {
-                old
-            }
-        }!!
-
-        return state.mutex.withLock {
-            val targetGroups = page.coerceAtLeast(1) * pageSize
-
-            if (!state.initialized) {
+        categoryCache[data]?.let {
+            if (now - it.at < categoryTtlMs) {
                 remoteLog(
-                    "CATEGORY CACHE MISS | Starting live inspection",
+                    "CATEGORY CACHE HIT | GROUPS=${it.groups.size}",
                     categoryLogTag(categoryName, "CACHE")
                 )
-
-                val sourced = fetchCategoryEntries(data, categoryName)
-
-                remoteLog(
-                    """
-                    PARTITION RESULT
-                    TOTAL: ${sourced.size}
-                    YEAR FOLDERS: ${
-                        sourced.count {
-                            it.isFolder && Patterns.yearFolder.matches(it.name)
-                        }
-                    }
-                    DIRECT POSTS: ${
-                        sourced.count {
-                            !(it.isFolder && Patterns.yearFolder.matches(it.name))
-                        }
-                    }
-                    YEARS: ${
-                        sourced.filter {
-                            it.isFolder && Patterns.yearFolder.matches(it.name)
-                        }.joinToString(" | ") { it.name }
-                    }
-                    """.trimIndent(),
-                    categoryLogTag(categoryName, "PARTITION")
-                )
-
-                if (isForeignLanguage) {
-                    // Preserve existing Foreign Language Movies behavior:
-                    // expand every folder.
-                    val folders = sourced.filter { it.isFolder }
-                    val directPosts = sourced.filter { !it.isFolder }
-
-                    val allPosts = (
-                        directPosts + fetchAllChildren(folders, categoryName)
-                    ).distinctBy { it.url }
-
-                    state.entries = flattenCollectionFolders(allPosts).toMutableList()
-                    state.groups = sortGroups(groupEntries(state.entries))
-                    state.hasMore = false
-                } else if (data == autoTvCategory) {
-                    state.entries = flattenCollectionFolders(sourced).toMutableList()
-                    state.groups = sortGroups(groupEntries(state.entries))
-                    state.hasMore = false
-                } else {
-                    val (yearFolders, directPosts) = sourced.partition {
-                        it.isFolder && Patterns.yearFolder.matches(it.name)
-                    }
-
-                    state.yearFolders = yearFolders.sortedByDescending {
-                        Patterns.yearInName.find(it.name)?.value?.toIntOrNull()
-                            ?: it.name.filter { char -> char.isDigit() }.toIntOrNull()
-                            ?: 0
-                    }
-
-                    // Direct files and ordinary folders are retained.
-                    // Collection folders are expanded so their files can be
-                    // included in the same release-year sorting.
-                    state.entries = flattenCollectionFolders(directPosts)
-                        .distinctBy { it.url }
-                        .toMutableList()
-
-                    state.groups = sortGroups(groupEntries(state.entries))
-                    state.hasMore = state.yearFolders.isNotEmpty()
-
-                    remoteLog(
-                        """
-                        PROGRESSIVE INITIALIZED
-                        YEAR FOLDERS: ${state.yearFolders.size}
-                        TAIL ENTRIES: ${state.entries.size}
-                        YEARS: ${state.yearFolders.joinToString(" | ") { it.name }}
-                        """.trimIndent(),
-                        categoryLogTag(categoryName, "PROGRESS")
-                    )
-                }
-
-                state.initialized = true
-                state.at = now
-            } else {
-                remoteLog(
-                    "CATEGORY CACHE HIT | GROUPS=${state.groups.size} | NEXT YEAR=${state.nextYearIndex}",
-                    categoryLogTag(categoryName, "CACHE")
-                )
+                return it.groups
             }
+        }
 
-            // Expand one year folder at a time until this page can be filled.
-            while (
-                state.nextYearIndex < state.yearFolders.size &&
-                state.groups.size < targetGroups
-            ) {
-                val folder = state.yearFolders[state.nextYearIndex]
+        remoteLog(
+            "CATEGORY CACHE MISS | Starting live inspection",
+            categoryLogTag(categoryName, "CACHE")
+        )
 
-                remoteLog(
-                    "START YEAR ${state.nextYearIndex + 1}/${state.yearFolders.size} | ${folder.name}",
-                    categoryLogTag(categoryName, "EXPAND")
-                )
+        // 2) live walk
+        val sourced = fetchCategoryEntries(data, categoryName)
 
-                val pageResult = fetchDirectoryPage(
-                    folder.url,
-                    folder.qualityHint ?: detectQuality(folder.url),
-                    categoryName
-                )
+        val (yearFolders, directPosts) = sourced.partition {
+            it.isFolder && Patterns.yearFolder.matches(it.name)
+        }
 
-                val children = pageResult.rows.map {
-                    it.copy(posterOverride = it.posterOverride ?: pageResult.poster)
-                }
+        remoteLog(
+            """
+            PARTITION RESULT
+            TOTAL: ${sourced.size}
+            YEAR FOLDERS: ${yearFolders.size}
+            DIRECT POSTS: ${directPosts.size}
+            YEARS: ${yearFolders.joinToString(" | ") { it.name }}
+            """.trimIndent(),
+            categoryLogTag(categoryName, "PARTITION")
+        )
 
-                val expanded = flattenCollectionFolders(children)
+        val foldersToExpand = if (isForeignLanguage) {
+            sourced.filter { it.isFolder }
+        } else {
+            yearFolders
+        }
 
-                state.entries = (state.entries + expanded)
-                    .distinctBy { it.url }
-                    .toMutableList()
+        val entriesToKeep = if (isForeignLanguage) {
+            sourced.filter { !it.isFolder }
+        } else {
+            directPosts
+        }
 
-                state.nextYearIndex++
-                state.groups = sortGroups(groupEntries(state.entries))
-                state.hasMore = state.nextYearIndex < state.yearFolders.size
+        val allPosts = (
+            entriesToKeep + fetchAllChildren(foldersToExpand, categoryName)
+        ).distinctBy { it.url }
 
-                remoteLog(
-                    """
-                    DONE YEAR | ${folder.name}
-                    ROWS: ${pageResult.rows.size}
-                    EXPANDED ENTRIES: ${expanded.size}
-                    TOTAL ENTRIES: ${state.entries.size}
-                    TOTAL GROUPS: ${state.groups.size}
-                    NEXT YEAR INDEX: ${state.nextYearIndex}
-                    """.trimIndent(),
-                    categoryLogTag(categoryName, "EXPAND")
-                )
-            }
+        remoteLog(
+            "ALL CHILDREN RESULT | ENTRIES=${allPosts.size}",
+            categoryLogTag(categoryName, "RESULT")
+        )
 
-            state.hasMore = state.nextYearIndex < state.yearFolders.size
-
-            remoteLog(
-                """
-                PROGRESS RESULT
-                GROUPS: ${state.groups.size}
-                PROCESSED YEARS: ${state.nextYearIndex}
-                TOTAL YEARS: ${state.yearFolders.size}
-                HAS MORE: ${state.hasMore}
-                """.trimIndent(),
-                categoryLogTag(categoryName, "RESULT")
+        val groups = groupEntries(flattenCollectionFolders(allPosts))
+            .sortedWith(
+                compareBy<List<DirEntry>> { yearRank(groupYear(it)) }
+                    .thenByDescending { groupDate(it) }
             )
 
-            state.groups to state.hasMore
-        }
+        remoteLog(
+            "FINAL GROUPS | ${groups.size}",
+            categoryLogTag(categoryName, "RESULT")
+        )
+
+        categoryCache[data] = CachedCategory(groups, now)
+        return groups
     }
 
     // ───────────── TMDB (only from load / info page) ─────────────
@@ -888,22 +732,14 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse = coroutineScope {
-        val (groups, hasMoreGroups) = getCategoryGroups(
-            request.data,
-            request.name,
-            page
-        )
+        val groups = getCategoryGroups(request.data, request.name)
 
         val start = (page.coerceAtLeast(1) - 1) * pageSize
         val pageGroups = groups.drop(start).take(pageSize)
 
-        val home = pageGroups.map { async { buildCardForGroup(it) } }
-            .awaitAll()
-            .filterNotNull()
+        val home = pageGroups.map { async { buildCardForGroup(it) } }.awaitAll().filterNotNull()
 
-        val hasNext = hasMoreGroups || start + pageGroups.size < groups.size
-
-        newHomePageResponse(request.name, home, hasNext)
+        newHomePageResponse(request.name, home, start + pageGroups.size < groups.size)
     }
 
     // ───────────── SEARCH ─────────────
