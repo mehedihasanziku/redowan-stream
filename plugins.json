@@ -2,14 +2,14 @@
     {
         "url": "https://raw.githubusercontent.com/mehedihasanziku/redowan-stream/builds/BdixDhakaFlix.cs3",
         "status": 1,
-        "version": 3,
+        "version": 4,
         "name": "BdixDhakaFlix",
         "internalName": "BdixDhakaFlix",
         "authors": [
             "Redowan"
         ],
         "description": "Dhaka Flix BDIX Provider",
-        "fileSize": 66559,
+        "fileSize": 67346,
         "repositoryUrl": "https://github.com/mehedihasanziku/redowan-stream",
         "language": "bn",
         "tvTypes": [
@@ -25,6 +25,6 @@
         ],
         "iconUrl": "https://raw.githubusercontent.com/mehedihasanziku/redowan-stream/refs/heads/master/BdixDhakaFlix/icon.jpg",
         "apiVersion": 1,
-        "fileHash": "sha256-7bf99cc79bae1e6000031cf62312172a3010b440a58c00a8d3208cb8428360d4"
+        "fileHash": "sha256-f8e90e8799a388a7fe7a8d1110f18011b1a3630ba84964dd5e33a65524a145cf"
     }
 ]
