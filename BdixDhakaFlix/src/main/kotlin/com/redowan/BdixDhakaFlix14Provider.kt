@@ -542,32 +542,45 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }
     }
 
-    private suspend fun buildGroupedMovieCard(items: List<DirEntry>): SearchResponse? =
-        coroutineScope {
-            if (items.isEmpty()) return@coroutineScope null
+private suspend fun buildGroupedMovieCard(items: List<DirEntry>): SearchResponse? =
+    coroutineScope {
+        if (items.isEmpty()) return@coroutineScope null
 
-            val rawName = items.first().name
-            val cleaned = cleanTitle(rawName)
+        val rawName = items.first().name
+        val cleaned = cleanTitle(rawName)
 
-            val variants = items.map {
-                PlaybackVariant(
-                    it.url,
-                    detectQuality(it.name) ?: it.qualityHint ?: Qualities.Unknown.value
-                )
-            }.distinctBy { it.url }
+        val variants = items.map {
+            PlaybackVariant(
+                it.url,
+                detectQuality(it.name) ?: it.qualityHint ?: Qualities.Unknown.value
+            )
+        }.distinctBy { it.url }.sortedByDescending { it.quality }
 
-            newAnimeSearchResponse(
+        val fromCollection = items.any { it.fromCollection }
 
-                cleaned,
-                GroupedMovieData(
-                    title = cleaned,
-                    variants = variants
-                ).toJson(),
-                TvType.Movie
-            ) {
-                addDubStatus(dubExist = hasDubMarker(rawName), subExist = hasSubMarker(rawName))
-            }
+        val poster = items.firstNotNullOfOrNull { it.posterOverride }
+            ?: fetchLocalPoster(
+                variants.firstOrNull { !isVideoUrl(it.url) }?.url
+                    ?: variants.first().url
+            )
+            ?: fetchTmdbMetadata(cleaned, isTv = false, fullDetails = false)?.poster()
+
+        newAnimeSearchResponse(
+            cleaned,
+            GroupedMovieData(
+                title = cleaned,
+                variants = variants,
+                fromCollection = fromCollection
+            ).toJson(),
+            TvType.Movie
+        ) {
+            this.posterUrl = poster
+            addDubStatus(
+                dubExist = hasDubMarker(rawName),
+                subExist = hasSubMarker(rawName)
+            )
         }
+    }
 
     private suspend fun buildSingleEntryCard(item: DirEntry): SearchResponse? {
         if (item.name.isBlank()) return null
