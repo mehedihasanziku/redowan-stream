@@ -2,7 +2,7 @@
     {
         "url": "https://raw.githubusercontent.com/mehedihasanziku/redowan-stream/builds/BdixDhakaFlix.cs3",
         "status": 1,
-        "version": 0,
+        "version": 1,
         "name": "BdixDhakaFlix",
         "internalName": "BdixDhakaFlix",
         "authors": [
@@ -25,6 +25,6 @@
         ],
         "iconUrl": "https://raw.githubusercontent.com/mehedihasanziku/redowan-stream/refs/heads/master/BdixDhakaFlix/icon.jpg",
         "apiVersion": 1,
-        "fileHash": "sha256-e6e1b26817faef0579ec28e8d3ab3956999704e6591335e87524b248576222b6"
+        "fileHash": "sha256-88e2d5d9f78142b980c06895ac81a36ac17bdd78dfe9ec859334e22e60d89636"
     }
 ]
