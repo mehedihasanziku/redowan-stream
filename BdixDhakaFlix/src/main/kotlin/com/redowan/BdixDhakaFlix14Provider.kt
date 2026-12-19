@@ -427,10 +427,14 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }
             val currentYear = java.time.Year.now().value
             
-            foldersToExpand = yearFolders.filter {
-                it.name.contains(currentYear.toString()) ||
-                it.name.contains((currentYear - 1).toString())
-            }          
+            foldersToExpand = yearFolders
+                .filter {
+                    it.name.contains(currentYear.toString()) ||
+                    it.name.contains((currentYear - 1).toString())
+                }
+                .sortedByDescending {
+                    if (it.name.contains(currentYear.toString())) 0 else 1
+                }       
             // foldersToExpand = yearFolders
             entriesToKeep = sourced.filterNot { it in yearFolders }
         }
