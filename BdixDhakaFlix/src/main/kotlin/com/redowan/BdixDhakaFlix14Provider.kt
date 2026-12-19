@@ -11,6 +11,8 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.nodes.Document
@@ -217,6 +219,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private val tvSeriesKeywords = listOf("KOREAN TV", "TV-WEB-Series", "TV Series")
     private val tmdbApiKey = "e6333b32409e02a4a6eba6fb7ff866bb"
     private val tmdbApi = "https://api.themoviedb.org/3"
+    private val serverSemaphore = Semaphore(2)
     private val pageSize = 20
     private val maxHitsPerServer = 40
 
@@ -229,8 +232,14 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     private val tmdbCache = ConcurrentHashMap<String, TmdbItem>()
 
     private val categoryCache = ConcurrentHashMap<String, CachedCategory>()
+    private val categoryRefreshJobs = ConcurrentHashMap<String, Job>()
+    private val categoryBackgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val categoryTtlMs = 30 * 60 * 1000L
-    private data class CachedCategory(val groups: List<List<DirEntry>>, val at: Long)
+    private data class CachedCategory(
+        val groups: List<List<DirEntry>>,
+        val at: Long,
+        val complete: Boolean
+    )
 
     override val mainPage = mainPageOf(
         "$base14/Animation Movies (1080p)/|$base14/Animation Movies/" to "Animation Movies",
@@ -346,7 +355,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         categoryName: String = "DEBUG"
     ): DirPage {
         try {
-            val response = app.get(url)
+            val response = serverSemaphore.withPermit { app.get(url) }
             val doc = response.document
             val origin = originFromUrl(url)
             val rows = parseDirectoryRows(doc, origin, hint)
@@ -417,66 +426,127 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         }.awaitAll().flatten()
     }
 
-    private suspend fun fetchAllTvSeriesFolders(
-        categoryName: String
-    ): List<DirEntry> =
-        fetchAllChildren(
-            fetchDirectory(tvSeriesRoot).filter {
-                it.isFolder && it.name.startsWith("TV Series", true)
-            },
-            categoryName
-        )
-
     private suspend fun fetchCategoryEntries(
         data: String,
         categoryName: String
-    ): List<DirEntry> =
-        coroutineScope {
-            if (data == autoTvCategory) {
-                fetchAllTvSeriesFolders(categoryName)
+    ): List<DirEntry> = coroutineScope {
+        val urls = if (data == autoTvCategory) {
+            listOf(tvSeriesRoot)
+        } else {
+            data.split("|").filter { it.isNotBlank() }
+        }
+
+        urls.map { url ->
+            async {
+                remoteLog(
+                    "ROOT FETCH | $url",
+                    categoryLogTag(categoryName, "FETCH")
+                )
+
+                val page = fetchDirectoryPage(url, categoryName = categoryName)
+                val rows = page.rows.map {
+                    it.copy(posterOverride = it.posterOverride ?: page.poster)
+                }
+
+                if (data == autoTvCategory) {
+                    rows.filter { it.isFolder && it.name.startsWith("TV Series", true) }
+                } else {
+                    rows
+                }
+            }
+        }.awaitAll().flatten()
+    }
+
+    private suspend fun buildCategoryGroups(
+        data: String,
+        categoryName: String,
+        complete: Boolean
+    ): List<List<DirEntry>> {
+        val isForeignLanguage = data.contains(
+            "$base7/Foreign Language Movies/",
+            ignoreCase = true
+        )
+        val sourced = fetchCategoryEntries(data, categoryName)
+
+        val foldersToExpand: List<DirEntry>
+        val entriesToKeep: List<DirEntry>
+
+        if (data == autoTvCategory) {
+            foldersToExpand = if (complete) sourced else sourced.take(2)
+            entriesToKeep = emptyList()
+        } else if (isForeignLanguage) {
+            val folders = sourced.filter { it.isFolder }
+            foldersToExpand = if (complete) folders else folders.take(2)
+            entriesToKeep = sourced.filter { !it.isFolder }
+        } else {
+            val yearFolders = sourced.filter {
+                it.isFolder && Patterns.yearFolder.matches(it.name)
+            }
+            foldersToExpand = if (complete) {
+                yearFolders
             } else {
-                data.split("|").filter { it.isNotBlank() }
-                    .map { url ->
-                        async {
-                            remoteLog(
-                                "ROOT FETCH | $url",
-                                categoryLogTag(categoryName, "FETCH")
-                            )
+                yearFolders.sortedByDescending {
+                    Patterns.yearInName.find(it.name)?.value?.toIntOrNull() ?: 0
+                }.take(2)
+            }
+            entriesToKeep = sourced.filterNot { it in yearFolders }
+        }
 
-                            val page = fetchDirectoryPage(
-                                url,
-                                categoryName = categoryName
-                            )
+        val allPosts = (
+            entriesToKeep + fetchAllChildren(foldersToExpand, categoryName)
+        ).distinctBy { it.url }
 
-                            remoteLog(
-                                """
-                                ROOT RESULT
-                                URL: $url
-                                ROWS: ${page.rows.size}
-                                FOLDERS: ${page.rows.count { it.isFolder }}
-                                YEAR FOLDERS: ${
-                                    page.rows.filter {
-                                        it.isFolder && Patterns.yearFolder.matches(it.name)
-                                    }.joinToString(" | ") { it.name }
-                                }
-                                OTHER FOLDERS: ${
-                                    page.rows.filter {
-                                        it.isFolder && !Patterns.yearFolder.matches(it.name)
-                                    }.joinToString(" | ") { it.name }
-                                }
-                                """.trimIndent(),
-                                categoryLogTag(categoryName, "FETCH")
-                            )
+        // Expand collection directories, but never descend into each movie folder.
+        val collectionEntries = if (complete) {
+            allPosts
+        } else {
+            val collections = allPosts.filter {
+                it.isFolder && it.name.contains("collection", true)
+            }
+            val limitedCollections = collections.take(2).toSet()
+            allPosts.filterNot { it in collections && it !in limitedCollections }
+        }
 
-                            page.rows.map {
-                                it.copy(posterOverride = it.posterOverride ?: page.poster)
-                            }
-                        }
-                    }
-                    .awaitAll()
-                    .flatten()
+        return groupEntries(flattenCollectionFolders(collectionEntries))
+            .sortedWith(
+                compareBy<List<DirEntry>> { yearRank(groupYear(it)) }
+                    .thenByDescending { groupDate(it) }
+            )
+    }
+
+    private fun scheduleCategoryRefresh(data: String, categoryName: String) {
+        synchronized(categoryRefreshJobs) {
+            if (categoryRefreshJobs[data]?.isActive == true) return
+
+            categoryRefreshJobs[data] = categoryBackgroundScope.launch {
+                try {
+                    remoteLog(
+                        "BACKGROUND REFRESH START",
+                        categoryLogTag(categoryName, "CACHE")
+                    )
+                    val groups = buildCategoryGroups(data, categoryName, complete = true)
+                    categoryCache[data] = CachedCategory(
+                        groups = groups,
+                        at = System.currentTimeMillis(),
+                        complete = true
+                    )
+                    remoteLog(
+                        "BACKGROUND REFRESH DONE | GROUPS=${groups.size}",
+                        categoryLogTag(categoryName, "CACHE")
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    remoteLog(
+                        "BACKGROUND REFRESH FAILED | ${e.message}",
+                        categoryLogTag(categoryName, "ERROR")
+                    )
+                } finally {
+                    categoryRefreshJobs.remove(data)
+                }
             }
         }
+    }
 
     private suspend fun flattenCollectionFolders(entries: List<DirEntry>): List<DirEntry> =
         coroutineScope {
@@ -484,13 +554,20 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 async {
                     if (entry.isFolder && entry.name.contains("collection", true)) {
                         val page = fetchDirectoryPage(entry.url)
+
                         page.rows
-                            .filter { !it.isFolder && it.isVideo }
-                            .map {
-                                it.copy(
-                                    fromCollection = true,
-                                    posterOverride = it.posterOverride ?: page.poster
-                                )
+                            .filter { it.isFolder || it.isVideo }
+                            .map { child ->
+                                if (child.isFolder) {
+                                    // Individual movie folders load their own poster when needed.
+                                    child.copy(posterOverride = null)
+                                } else {
+                                    // Direct videos inherit the collection folder poster.
+                                    child.copy(
+                                        fromCollection = true,
+                                        posterOverride = child.posterOverride ?: page.poster
+                                    )
+                                }
                             }
                             .ifEmpty { listOf(entry) }
                     } else {
@@ -510,10 +587,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
     private suspend fun fetchLocalPoster(url: String): String? = tryOrDefault(null) {
         val folderUrl = if (isVideoUrl(url)) url.substringBeforeLast('/', url) + "/" else url
-        choosePosterUrl(
-            app.get(folderUrl, cacheTime = 60).document.imageLinks(),
-            originFromUrl(folderUrl)
-        )
+        val images = serverSemaphore.withPermit {
+            app.get(folderUrl, cacheTime = 60).document.imageLinks()
+        }
+        choosePosterUrl(images, originFromUrl(folderUrl))
     }
 
     // ───────────── CATEGORY GROUPS (memory → live) ─────────────
@@ -522,80 +599,36 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         data: String,
         categoryName: String
     ): List<List<DirEntry>> {
-        val isForeignLanguage = data.contains(
-            "$base7/Foreign Language Movies/",
-            ignoreCase = true
-        )
-
-        // 1) memory cache
         val now = System.currentTimeMillis()
-        categoryCache[data]?.let {
-            if (now - it.at < categoryTtlMs) {
-                remoteLog(
-                    "CATEGORY CACHE HIT | GROUPS=${it.groups.size}",
-                    categoryLogTag(categoryName, "CACHE")
-                )
-                return it.groups
+        val cached = categoryCache[data]
+
+        if (cached != null) {
+            // Serve cached results immediately; refresh stale or partial data separately.
+            if (!cached.complete || now - cached.at >= categoryTtlMs) {
+                scheduleCategoryRefresh(data, categoryName)
             }
+            remoteLog(
+                "CATEGORY CACHE HIT | GROUPS=${cached.groups.size} | COMPLETE=${cached.complete}",
+                categoryLogTag(categoryName, "CACHE")
+            )
+            return cached.groups
         }
 
+        // First visit: fetch the root and only a small number of folders needed
+        // to produce an initial page. The full directory scan runs independently.
         remoteLog(
-            "CATEGORY CACHE MISS | Starting live inspection",
+            "CATEGORY CACHE MISS | Building initial page",
             categoryLogTag(categoryName, "CACHE")
         )
 
-        // 2) live walk
-        val sourced = fetchCategoryEntries(data, categoryName)
-
-        val (yearFolders, directPosts) = sourced.partition {
-            it.isFolder && Patterns.yearFolder.matches(it.name)
-        }
-
-        remoteLog(
-            """
-            PARTITION RESULT
-            TOTAL: ${sourced.size}
-            YEAR FOLDERS: ${yearFolders.size}
-            DIRECT POSTS: ${directPosts.size}
-            YEARS: ${yearFolders.joinToString(" | ") { it.name }}
-            """.trimIndent(),
-            categoryLogTag(categoryName, "PARTITION")
+        val initialGroups = buildCategoryGroups(data, categoryName, complete = false)
+        categoryCache[data] = CachedCategory(
+            groups = initialGroups,
+            at = System.currentTimeMillis(),
+            complete = false
         )
-
-        val foldersToExpand = if (isForeignLanguage) {
-            sourced.filter { it.isFolder }
-        } else {
-            yearFolders
-        }
-
-        val entriesToKeep = if (isForeignLanguage) {
-            sourced.filter { !it.isFolder }
-        } else {
-            directPosts
-        }
-
-        val allPosts = (
-            entriesToKeep + fetchAllChildren(foldersToExpand, categoryName)
-        ).distinctBy { it.url }
-
-        remoteLog(
-            "ALL CHILDREN RESULT | ENTRIES=${allPosts.size}",
-            categoryLogTag(categoryName, "RESULT")
-        )
-
-        val groups = groupEntries(flattenCollectionFolders(allPosts))
-            .sortedWith(
-                compareBy<List<DirEntry>> { yearRank(groupYear(it)) }
-                    .thenByDescending { groupDate(it) }
-            )
-
-        remoteLog(
-            "FINAL GROUPS | ${groups.size}",
-            categoryLogTag(categoryName, "RESULT")
-        )
-
-        categoryCache[data] = CachedCategory(groups, now)
-        return groups
+        scheduleCategoryRefresh(data, categoryName)
+        return initialGroups
     }
 
     // ───────────── TMDB (only from load / info page) ─────────────
@@ -661,9 +694,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         isTv: Boolean,
         poster: String? = null
     ): SearchResponse = coroutineScope {
-        val resolvedPoster = poster ?: fetchLocalPoster(url)
         newAnimeSearchResponse(title, url, if (isTv) TvType.TvSeries else TvType.Movie) {
-            this.posterUrl = resolvedPoster
+            this.posterUrl = poster
             addDubStatus(dubExist = hasDubMarker(title), subExist = hasSubMarker(title))
         }
     }
@@ -684,11 +716,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
             val fromCollection = items.any { it.fromCollection }
 
+            // Do not fetch each movie folder just to paint the homepage poster.
             val poster = items.firstNotNullOfOrNull { it.posterOverride }
-                ?: fetchLocalPoster(
-                    variants.firstOrNull { !isVideoUrl(it.url) }?.url
-                        ?: variants.first().url
-                )
 
             newAnimeSearchResponse(
                 cleaned,
