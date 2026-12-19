@@ -21,6 +21,7 @@ import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Calendar
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
 private const val INDEX_URL = ""
@@ -138,6 +139,19 @@ private fun urlDecode(value: String): String =
 
 private fun displayNameFromUrl(url: String) =
     urlDecode(url.trimEnd('/').substringAfterLast('/'))
+
+private fun qualityLabel(rawName: String): String? = when {
+    Regex("""hdtc|cam""", RegexOption.IGNORE_CASE).containsMatchIn(rawName) -> "POOR"
+    Regex("""webrip|web""", RegexOption.IGNORE_CASE).containsMatchIn(rawName) -> "HQ"
+    else -> null
+}
+
+// A small local SVG data URI: no poster request or extra network call.
+private fun qualityPoster(rawName: String): String? {
+    val label = qualityLabel(rawName) ?: return null
+    val svg = """<svg xmlns="http://www.w3.org/2000/svg" width="500" height="750" viewBox="0 0 500 750"><rect width="500" height="750" fill="#20242b"/><rect x="18" y="18" width="464" height="714" rx="18" fill="none" stroke="#596273" stroke-width="3"/><text x="250" y="390" text-anchor="middle" font-family="sans-serif" font-size="66" font-weight="700" letter-spacing="3" fill="#ffffff">$label</text><text x="250" y="445" text-anchor="middle" font-family="sans-serif" font-size="22" fill="#aeb7c5">VIDEO QUALITY</text></svg>"""
+    return "data:image/svg+xml;base64," + Base64.getEncoder().encodeToString(svg.toByteArray(Charsets.UTF_8))
+}
 
 private fun detectQuality(text: String): Int? {
     val value = Patterns.quality.find(urlDecode(text))?.value?.lowercase() ?: return null
@@ -695,7 +709,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         poster: String? = null
     ): SearchResponse = coroutineScope {
         newAnimeSearchResponse(title, url, if (isTv) TvType.TvSeries else TvType.Movie) {
-            this.posterUrl = poster
+            this.posterUrl = poster ?: qualityPoster(title)
             addDubStatus(dubExist = hasDubMarker(title), subExist = hasSubMarker(title))
         }
     }
@@ -717,7 +731,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             val fromCollection = items.any { it.fromCollection }
 
             // Do not fetch each movie folder just to paint the homepage poster.
-            val poster = items.firstNotNullOfOrNull { it.posterOverride }
+            val poster = items.firstNotNullOfOrNull { it.posterOverride } ?: qualityPoster(rawName)
 
             newAnimeSearchResponse(
                 cleaned,
@@ -740,7 +754,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
         if (item.isVideo) {
             return newMovieSearchResponse(cleaned, item.url, TvType.Movie) {
-                this.posterUrl = item.posterOverride
+                this.posterUrl = item.posterOverride ?: qualityPoster(item.name)
             }
         }
         return buildFolderCard(item.name, item.url, isTvSeriesUrl(item.url), item.posterOverride)
