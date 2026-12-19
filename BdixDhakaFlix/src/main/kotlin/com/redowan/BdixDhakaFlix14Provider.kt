@@ -142,36 +142,30 @@ private fun displayNameFromUrl(url: String) =
 private fun qualityLabel(rawName: String): String? {
     val source = urlDecode(rawName)
     return when {
-        Regex("""hdtc|cam""", RegexOption.IGNORE_CASE).containsMatchIn(source) -> "POOR"
-        Regex("""webrip|web""", RegexOption.IGNORE_CASE).containsMatchIn(source) -> "HQ"
+        Regex("""(?i)(?:^|[^a-z0-9])(?:hdtc|cam(?:rip)?)(?:[^a-z0-9]|$)""").containsMatchIn(source) -> "Poor"
+        Regex("""(?i)(?:^|[^a-z0-9])(?:webrip|web[ ._-]?dl|web)(?:[^a-z0-9]|$)""").containsMatchIn(source) -> "HQ"
         else -> null
     }
 }
 
-// Compact local JPEG poster generator.
+// Simple local JPEG: only the quality badge, centered on a plain background.
 private val qualityPosterCache = ConcurrentHashMap<String, String>()
 
 private fun qualityPoster(rawName: String, sourceUrl: String? = null): String? {
     val quality = qualityLabel("$rawName ${sourceUrl.orEmpty()}") ?: return null
-    val title = cleanTitle(rawName).ifBlank { displayNameFromUrl(sourceUrl.orEmpty()) }.ifBlank { "UNKNOWN TITLE" }.take(27)
-    return qualityPosterCache.getOrPut("$quality|$title") {
+    return qualityPosterCache.getOrPut(quality) {
         val bitmap = android.graphics.Bitmap.createBitmap(300, 450, android.graphics.Bitmap.Config.RGB_565)
         val canvas = android.graphics.Canvas(bitmap)
         val paint = android.graphics.Paint(3)
-        canvas.drawColor(android.graphics.Color.rgb(12, 17, 29))
-        paint.color = if (quality == "POOR") android.graphics.Color.rgb(235, 65, 65) else android.graphics.Color.rgb(35, 185, 145)
-        canvas.drawRoundRect(20f, 22f, 120f, 60f, 8f, 8f, paint)
+        canvas.drawColor(android.graphics.Color.rgb(18, 24, 38))
+        paint.color = if (quality == "Poor") android.graphics.Color.rgb(205, 55, 55)
+            else android.graphics.Color.rgb(25, 145, 110)
+        canvas.drawRoundRect(55f, 185f, 245f, 265f, 14f, 14f, paint)
         paint.color = android.graphics.Color.WHITE
         paint.textAlign = android.graphics.Paint.Align.CENTER
         paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
-        paint.textSize = 22f
-        canvas.drawText(quality, 70f, 48f, paint)
-        paint.textSize = 29f
-        while (paint.measureText(title) > 260f && paint.textSize > 15f) paint.textSize -= 1f
-        canvas.drawText(title, 150f, 235f, paint)
-        paint.textSize = 13f
-        paint.color = android.graphics.Color.LTGRAY
-        canvas.drawText("DHAKA-FLIX", 150f, 420f, paint)
+        paint.textSize = 48f
+        canvas.drawText(quality, 150f, 239f, paint)
         val output = java.io.ByteArrayOutputStream()
         bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, output)
         bitmap.recycle()
@@ -909,7 +903,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
         val meta = fetchTmdbMetadata(cleaned, false, fullDetails = true)
         val localPoster = fetchLocalPoster(url)
-        val poster = localPoster ?: meta.poster()
+        val poster = qualityPoster(raw, url) ?: localPoster ?: meta.poster()
 
         val sourcePageUrl = url.substringBeforeLast('/', url) + "/"
 
@@ -928,8 +922,11 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         val page = pageTask.await()
         val meta = metaTask.await()
 
-        val poster = page.poster ?: meta.poster()
         val rows = page.rows
+        val poster = qualityPoster(
+            rawName,
+            rows.joinToString(" ") { "${it.name} ${it.url}" }
+        ) ?: page.poster ?: meta.poster()
 
         if (isTv) loadTvSeries(url, rawName, rows, meta, poster)
         else loadMovieFolder(url, rawName, rows, meta, poster)
