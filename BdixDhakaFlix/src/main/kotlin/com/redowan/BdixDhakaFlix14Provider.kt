@@ -539,62 +539,67 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             }
         }
     
-        remoteLog(
-            "CATEGORY CACHE MISS | CURRENT YEAR=$currentYear",
-            categoryLogTag(categoryName, "CACHE")
-        )
-    
-        // Inspect category root
         val sourced = fetchCategoryEntries(data, categoryName)
     
-        // Find collection folders
-        val collections = sourced.filter {
+        // Preserve every TV series entry without year filtering.
+        val tvEntries = sourced.filter { isTvSeriesUrl(it.url) }
+    
+        // Apply current-year filtering only to movie entries.
+        val movies = sourced.filterNot { isTvSeriesUrl(it.url) }
+    
+        // Find collection folders.
+        val collections = movies.filter {
             it.isFolder && it.name.contains("collection", true)
         }
     
-        // Inspect collection contents
+        // Inspect collection contents.
         val collectionChildren = fetchAllChildren(collections, categoryName)
     
+        // Current-year movie folders inside collections.
         val collectionFolders = collectionChildren.filter {
             it.isFolder && isCurrentYearEntry(it)
         }
     
+        // Videos directly inside collection folders.
         val collectionVideos = collectionChildren.filter {
             !it.isFolder && it.isVideo && isCurrentYearEntry(it)
+        }.map {
+            it.copy(fromCollection = true)
         }
     
-        // Current-year folders outside collections
-        val yearFolders = sourced.filter {
+        // Expand current-year movie folders inside collections.
+        val collectionMovieVideos = fetchAllChildren(
+            collectionFolders,
+            categoryName
+        ).filter {
+            !it.isFolder && it.isVideo
+        }.map {
+            it.copy(fromCollection = true)
+        }
+    
+        // Current-year folders outside collections.
+        val yearFolders = movies.filter {
             it.isFolder &&
                 !it.name.contains("collection", true) &&
                 isCurrentYearEntry(it)
         }
     
-        // Direct current-year videos
-        val directVideos = sourced.filter {
+        // Direct current-year movie videos.
+        val directVideos = movies.filter {
             !it.isFolder && it.isVideo && isCurrentYearEntry(it)
         }
     
-        remoteLog(
-            """
-            CURRENT YEAR: $currentYear
-            ROOT ENTRIES: ${sourced.size}
-            COLLECTIONS: ${collections.size}
-            COLLECTION YEAR FOLDERS: ${collectionFolders.size}
-            NORMAL YEAR FOLDERS: ${yearFolders.size}
-            DIRECT VIDEOS: ${directVideos.size}
-            """.trimIndent(),
-            categoryLogTag(categoryName, "PARTITION")
-        )
+        // Expand normal current-year folders.
+        val yearFolderEntries = fetchAllChildren(yearFolders, categoryName)
     
-        // Expand only current-year folders
         val allPosts = (
-            directVideos +
+            tvEntries +
+                directVideos +
                 collectionVideos +
-                fetchAllChildren(yearFolders + collectionFolders, categoryName)
+                collectionMovieVideos +
+                yearFolderEntries
             ).distinctBy { it.url }
     
-        // Group movies
         val groups = groupEntries(allPosts)
             .sortedWith(
                 compareBy<List<DirEntry>> { yearRank(groupYear(it)) }
@@ -602,7 +607,15 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             )
     
         remoteLog(
-            "FINAL GROUPS | ${groups.size}",
+            """
+            CURRENT YEAR: $currentYear
+            TV ENTRIES: ${tvEntries.size}
+            COLLECTIONS: ${collections.size}
+            COLLECTION MOVIE FOLDERS: ${collectionFolders.size}
+            NORMAL YEAR FOLDERS: ${yearFolders.size}
+            DIRECT VIDEOS: ${directVideos.size}
+            FINAL GROUPS: ${groups.size}
+            """.trimIndent(),
             categoryLogTag(categoryName, "RESULT")
         )
     
