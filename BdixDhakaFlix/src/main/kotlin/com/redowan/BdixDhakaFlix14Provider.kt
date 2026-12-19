@@ -425,7 +425,13 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             val yearFolders = sourced.filter {
                 it.isFolder && Patterns.yearFolder.matches(it.name)
             }
-            foldersToExpand = yearFolders
+            val currentYear = java.time.Year.now().value
+            
+            foldersToExpand = yearFolders.filter {
+                it.name.contains(currentYear.toString()) ||
+                it.name.contains((currentYear - 1).toString())
+            }          
+            // foldersToExpand = yearFolders
             entriesToKeep = sourced.filterNot { it in yearFolders }
         }
 
