@@ -21,7 +21,6 @@ import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Calendar
-import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
 private const val INDEX_URL = ""
@@ -140,17 +139,26 @@ private fun urlDecode(value: String): String =
 private fun displayNameFromUrl(url: String) =
     urlDecode(url.trimEnd('/').substringAfterLast('/'))
 
-private fun qualityLabel(rawName: String): String? = when {
-    Regex("""hdtc|cam""", RegexOption.IGNORE_CASE).containsMatchIn(rawName) -> "POOR"
-    Regex("""webrip|web""", RegexOption.IGNORE_CASE).containsMatchIn(rawName) -> "HQ"
-    else -> null
+private fun qualityLabel(rawName: String): String? {
+    val source = urlDecode(rawName)
+    return when {
+        Regex("""hdtc|cam""", RegexOption.IGNORE_CASE).containsMatchIn(source) -> "POOR"
+        Regex("""webrip|web""", RegexOption.IGNORE_CASE).containsMatchIn(source) -> "HQ"
+        else -> null
+    }
 }
 
-// A small local SVG data URI: no poster request or extra network call.
-private fun qualityPoster(rawName: String): String? {
-    val label = qualityLabel(rawName) ?: return null
-    val svg = """<svg xmlns="http://www.w3.org/2000/svg" width="500" height="750" viewBox="0 0 500 750"><rect width="500" height="750" fill="#20242b"/><rect x="18" y="18" width="464" height="714" rx="18" fill="none" stroke="#596273" stroke-width="3"/><text x="250" y="390" text-anchor="middle" font-family="sans-serif" font-size="66" font-weight="700" letter-spacing="3" fill="#ffffff">$label</text><text x="250" y="445" text-anchor="middle" font-family="sans-serif" font-size="22" fill="#aeb7c5">VIDEO QUALITY</text></svg>"""
-    return "data:image/svg+xml;base64," + Base64.getEncoder().encodeToString(svg.toByteArray(Charsets.UTF_8))
+// Embedded JPEG placeholders: no SVG renderer and no external poster request.
+private const val QUALITY_POOR_POSTER = "data:image/jpeg;base64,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"
+private const val QUALITY_HQ_POSTER = "data:image/jpeg;base64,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"
+
+private fun qualityPoster(rawName: String, sourceUrl: String? = null): String? {
+    val label = qualityLabel("$rawName ${sourceUrl.orEmpty()}")
+    return when (label) {
+        "POOR" -> QUALITY_POOR_POSTER
+        "HQ" -> QUALITY_HQ_POSTER
+        else -> null
+    }
 }
 
 private fun detectQuality(text: String): Int? {
@@ -709,7 +717,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         poster: String? = null
     ): SearchResponse = coroutineScope {
         newAnimeSearchResponse(title, url, if (isTv) TvType.TvSeries else TvType.Movie) {
-            this.posterUrl = poster ?: qualityPoster(title)
+            this.posterUrl = qualityPoster(title, url) ?: poster
             addDubStatus(dubExist = hasDubMarker(title), subExist = hasSubMarker(title))
         }
     }
@@ -731,7 +739,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             val fromCollection = items.any { it.fromCollection }
 
             // Do not fetch each movie folder just to paint the homepage poster.
-            val poster = items.firstNotNullOfOrNull { it.posterOverride } ?: qualityPoster(rawName)
+            val poster = qualityPoster(
+                items.joinToString(" ") { it.name },
+                items.joinToString(" ") { it.url }
+            ) ?: items.firstNotNullOfOrNull { it.posterOverride }
 
             newAnimeSearchResponse(
                 cleaned,
@@ -754,7 +765,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
 
         if (item.isVideo) {
             return newMovieSearchResponse(cleaned, item.url, TvType.Movie) {
-                this.posterUrl = item.posterOverride ?: qualityPoster(item.name)
+                this.posterUrl = qualityPoster(item.name, item.url) ?: item.posterOverride
             }
         }
         return buildFolderCard(item.name, item.url, isTvSeriesUrl(item.url), item.posterOverride)
