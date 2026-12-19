@@ -75,7 +75,7 @@ jobs:
               raise SystemExit(0)
 
           old = int(match.group(2))
-          new = 0 if old >= 10 else old + 1
+          new = 1 if old >= 50 else old + 1
 
           content = (
               content[:match.start(2)]
