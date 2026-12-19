@@ -143,27 +143,40 @@ private fun qualityLabel(rawName: String): String? {
     val source = urlDecode(rawName)
     return when {
         Regex("""hdtc|cam""", RegexOption.IGNORE_CASE).containsMatchIn(source) -> "POOR"
-        Regex("""webrip|web""", RegexOption.IGNORE_CASE).containsMatchIn(source) -> "HD"
+        Regex("""webrip|web""", RegexOption.IGNORE_CASE).containsMatchIn(source) -> "HQ"
         else -> null
     }
 }
 
-// Dynamic SVG poster; generated locally without network requests.
+// Compact local JPEG poster generator.
+private val qualityPosterCache = ConcurrentHashMap<String, String>()
+
 private fun qualityPoster(rawName: String, sourceUrl: String? = null): String? {
     val quality = qualityLabel("$rawName ${sourceUrl.orEmpty()}") ?: return null
-    val title = cleanTitle(rawName).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    val color = if (quality == "POOR") "#eb4141" else "#23b991"
-    val svg = """<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450" viewBox="0 0 300 450">
-        <defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#121b2b"/><stop offset="1" stop-color="#070a12"/></linearGradient></defs>
-        <rect width="300" height="450" fill="url(#bg)"/>
-        <rect x="20" y="22" width="100" height="38" rx="8" fill="$color"/>
-        <text x="70" y="48" fill="white" font-size="21" font-weight="bold" text-anchor="middle">$quality</text>
-        <text x="150" y="205" fill="white" font-size="27" font-weight="bold" text-anchor="middle" textLength="260" lengthAdjust="spacingAndGlyphs">$title</text>
-        <text x="150" y="420" fill="#aaa" font-size="13" text-anchor="middle">DHAKA-FLIX</text>
-    </svg>""".trimIndent()
-    return "data:image/svg+xml;base64," + android.util.Base64.encodeToString(
-        svg.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP
-    )
+    val title = cleanTitle(rawName).ifBlank { displayNameFromUrl(sourceUrl.orEmpty()) }.ifBlank { "UNKNOWN TITLE" }.take(27)
+    return qualityPosterCache.getOrPut("$quality|$title") {
+        val bitmap = android.graphics.Bitmap.createBitmap(300, 450, android.graphics.Bitmap.Config.RGB_565)
+        val canvas = android.graphics.Canvas(bitmap)
+        val paint = android.graphics.Paint(3)
+        canvas.drawColor(android.graphics.Color.rgb(12, 17, 29))
+        paint.color = if (quality == "POOR") android.graphics.Color.rgb(235, 65, 65) else android.graphics.Color.rgb(35, 185, 145)
+        canvas.drawRoundRect(20f, 22f, 120f, 60f, 8f, 8f, paint)
+        paint.color = android.graphics.Color.WHITE
+        paint.textAlign = android.graphics.Paint.Align.CENTER
+        paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        paint.textSize = 22f
+        canvas.drawText(quality, 70f, 48f, paint)
+        paint.textSize = 29f
+        while (paint.measureText(title) > 260f && paint.textSize > 15f) paint.textSize -= 1f
+        canvas.drawText(title, 150f, 235f, paint)
+        paint.textSize = 13f
+        paint.color = android.graphics.Color.LTGRAY
+        canvas.drawText("DHAKA-FLIX", 150f, 420f, paint)
+        val output = java.io.ByteArrayOutputStream()
+        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, output)
+        bitmap.recycle()
+        "data:image/jpeg;base64," + android.util.Base64.encodeToString(output.toByteArray(), android.util.Base64.NO_WRAP)
+    }
 }
 
 private fun detectQuality(text: String): Int? {
