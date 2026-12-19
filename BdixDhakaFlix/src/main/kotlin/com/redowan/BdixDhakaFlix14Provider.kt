@@ -541,8 +541,10 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     
         val sourced = fetchCategoryEntries(data, categoryName)
     
-        // Preserve every TV series entry without year filtering.
-        val tvEntries = sourced.filter { isTvSeriesUrl(it.url) }
+        // Full Season Intact - But Yearwise
+        val tvEntries = sourced.filter {
+            isTvSeriesUrl(it.url) && isCurrentYearEntry(it)
+        }
     
         // Apply current-year filtering only to movie entries.
         val movies = sourced.filterNot { isTvSeriesUrl(it.url) }
