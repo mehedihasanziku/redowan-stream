@@ -155,13 +155,6 @@ private fun queryFromCleanTitle(cleaned: String): String =
 private val currentYear: Int = Calendar.getInstance().get(Calendar.YEAR)
 
 
-private fun isTargetYearEntry(entry: DirEntry, year: Int): Boolean =
-    if (isTvSeriesUrl(entry.url)) {
-        entry.date.startsWith("$year-")
-    } else {
-        Patterns.yearInName.find(urlDecode(entry.name))?.value == year.toString()
-    }
-
 private fun groupYear(group: List<DirEntry>): Int {
     group.forEach { entry ->
         yearFromName(cleanTitle(entry.name))?.toIntOrNull()?.let { return it }
@@ -304,6 +297,14 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         tvSeriesKeywords.any { decoded.contains(it, true) }
     }
 
+    private fun isTargetYearEntry(entry: DirEntry, year: Int): Boolean =
+        if (isTvSeriesUrl(entry.url)) {
+            entry.date.startsWith("$year-")
+        } else {
+            Patterns.yearInName.find(urlDecode(entry.name))?.value == year.toString()
+        }
+
+    
     private fun movieGroupKey(entry: DirEntry): String {
         val cleaned = cleanTitle(entry.name)
         val title = queryFromCleanTitle(cleaned).lowercase().replace(Patterns.nonAlnum, "")
@@ -544,62 +545,65 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     
         val sourced = fetchCategoryEntries(data, categoryName)
     
-        // Find collection folders.
+        // Separate TV and movie entries.
         val movies = sourced.filterNot { isTvSeriesUrl(it.url) }
+    
+        // Find and inspect collection folders.
         val collections = movies.filter {
             it.isFolder && it.name.contains("collection", true)
         }
     
-        // Inspect collection contents.
         val collectionChildren = fetchAllChildren(collections, categoryName)
     
-        // Find newest year that has entries.
+        // Select the newest available year, falling back to older years.
         val targetYear = (currentYear downTo 1900).firstOrNull { year ->
             sourced.any { isTargetYearEntry(it, year) } ||
                 collectionChildren.any { isTargetYearEntry(it, year) }
         } ?: currentYear
     
-        // TV series for selected year.
+        // TV series for the selected year.
         val tvEntries = sourced.filter {
             isTvSeriesUrl(it.url) && isTargetYearEntry(it, targetYear)
         }
     
-        // Current-year movie folders inside collections.
+        // Movie folders inside collections.
         val collectionFolders = collectionChildren.filter {
             it.isFolder && isTargetYearEntry(it, targetYear)
         }
     
-        // Videos directly inside collection folders.
+        // Videos directly inside collections.
         val collectionVideos = collectionChildren.filter {
             !it.isFolder && it.isVideo && isTargetYearEntry(it, targetYear)
         }.map {
             it.copy(fromCollection = true)
         }
     
-        // Expand selected-year movie folders inside collections.
-        val collectionMovieVideos = fetchAllChildren(
-            collectionFolders,
-            categoryName
-        ).filter {
-            !it.isFolder && it.isVideo
-        }.map {
-            it.copy(fromCollection = true)
-        }
-    
-        // Selected-year folders outside collections.
+        // Normal movie folders outside collections.
         val yearFolders = movies.filter {
             it.isFolder &&
                 !it.name.contains("collection", true) &&
                 isTargetYearEntry(it, targetYear)
         }
     
-        // Direct selected-year movie videos.
+        // Videos directly inside category roots.
         val directVideos = movies.filter {
             !it.isFolder && it.isVideo && isTargetYearEntry(it, targetYear)
         }
     
-        // Expand normal selected-year folders.
-        val yearFolderEntries = fetchAllChildren(yearFolders, categoryName)
+        // Expand both independent folder batches concurrently.
+        val (collectionMovieVideos, yearFolderEntries) = coroutineScope {
+            val collectionTask = async {
+                fetchAllChildren(collectionFolders, categoryName)
+                    .filter { !it.isFolder && it.isVideo }
+                    .map { it.copy(fromCollection = true) }
+            }
+    
+            val yearFolderTask = async {
+                fetchAllChildren(yearFolders, categoryName)
+            }
+    
+            collectionTask.await() to yearFolderTask.await()
+        }
     
         val allPosts = (
             tvEntries +
@@ -629,6 +633,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         )
     
         categoryCache[data] = CachedCategory(groups, now)
+    
         return groups
     }
 
