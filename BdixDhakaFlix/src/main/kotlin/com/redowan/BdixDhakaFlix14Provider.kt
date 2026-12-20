@@ -242,7 +242,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         // "$base14/IMDb Top-250 Movies/" to "IMDb Top-250 Movies",
         "$base14/KOREAN TV %26 WEB Series/" to "Korean TV & WEB Series",
         "$base7/Kolkata Bangla Movies/" to "Kolkata Bangla Movies",
-        "$base7/Foreign Language Movies/" to "Foreign Language Movies",
+        "$base7/Foreign Language Movies/Turkish Language/|$base7/Foreign Language Movies/Pakistani Movie/" to "Foreign Language Movies",
         autoTvCategory to "TV Series"
     )
 
