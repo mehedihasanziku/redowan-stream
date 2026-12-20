@@ -604,11 +604,14 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 yearFolderEntries
             ).distinctBy { it.url }
     
+        // val groups = groupEntries(allPosts)
+        //     .sortedWith(
+        //         compareBy<List<DirEntry>> { yearRank(groupYear(it)) }
+        //             .thenByDescending { groupDate(it) }
+        //     )
+
         val groups = groupEntries(allPosts)
-            .sortedWith(
-                compareBy<List<DirEntry>> { yearRank(groupYear(it)) }
-                    .thenByDescending { groupDate(it) }
-            )
+            .sortedByDescending { groupDate(it) }        
     
         remoteLog(
             """
