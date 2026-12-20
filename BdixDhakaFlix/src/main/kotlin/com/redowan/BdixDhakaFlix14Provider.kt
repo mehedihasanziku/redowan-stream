@@ -155,11 +155,12 @@ private fun queryFromCleanTitle(cleaned: String): String =
 private val currentYear: Int = Calendar.getInstance().get(Calendar.YEAR)
 
 
-private fun isCurrentYearEntry(entry: DirEntry): Boolean =
-    Patterns.yearInName.find(urlDecode(entry.name))?.value == currentYear.toString()
-
-private fun isRecentlyModified(entry: DirEntry): Boolean =
-    entry.date?.startsWith("$currentYear-") == true
+private fun isTargetYearEntry(entry: DirEntry, year: Int): Boolean =
+    if (isTvSeriesUrl(entry.url)) {
+        entry.date.startsWith("$year-")
+    } else {
+        Patterns.yearInName.find(urlDecode(entry.name))?.value == year.toString()
+    }
 
 private fun groupYear(group: List<DirEntry>): Int {
     group.forEach { entry ->
@@ -543,15 +544,8 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     
         val sourced = fetchCategoryEntries(data, categoryName)
     
-        // Full Season Intact - But Yearwise
-        val tvEntries = sourced.filter {
-            isTvSeriesUrl(it.url) && isRecentlyModified(it)
-        }
-    
-        // Apply current-year filtering only to movie entries.
-        val movies = sourced.filterNot { isTvSeriesUrl(it.url) }
-    
         // Find collection folders.
+        val movies = sourced.filterNot { isTvSeriesUrl(it.url) }
         val collections = movies.filter {
             it.isFolder && it.name.contains("collection", true)
         }
@@ -559,19 +553,30 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         // Inspect collection contents.
         val collectionChildren = fetchAllChildren(collections, categoryName)
     
+        // Find newest year that has entries.
+        val targetYear = (currentYear downTo 1900).firstOrNull { year ->
+            sourced.any { isTargetYearEntry(it, year) } ||
+                collectionChildren.any { isTargetYearEntry(it, year) }
+        } ?: currentYear
+    
+        // TV series for selected year.
+        val tvEntries = sourced.filter {
+            isTvSeriesUrl(it.url) && isTargetYearEntry(it, targetYear)
+        }
+    
         // Current-year movie folders inside collections.
         val collectionFolders = collectionChildren.filter {
-            it.isFolder && isCurrentYearEntry(it)
+            it.isFolder && isTargetYearEntry(it, targetYear)
         }
     
         // Videos directly inside collection folders.
         val collectionVideos = collectionChildren.filter {
-            !it.isFolder && it.isVideo && isCurrentYearEntry(it)
+            !it.isFolder && it.isVideo && isTargetYearEntry(it, targetYear)
         }.map {
             it.copy(fromCollection = true)
         }
     
-        // Expand current-year movie folders inside collections.
+        // Expand selected-year movie folders inside collections.
         val collectionMovieVideos = fetchAllChildren(
             collectionFolders,
             categoryName
@@ -581,19 +586,19 @@ open class BdixDhakaFlix14Provider : MainAPI() {
             it.copy(fromCollection = true)
         }
     
-        // Current-year folders outside collections.
+        // Selected-year folders outside collections.
         val yearFolders = movies.filter {
             it.isFolder &&
                 !it.name.contains("collection", true) &&
-                isCurrentYearEntry(it)
+                isTargetYearEntry(it, targetYear)
         }
     
-        // Direct current-year movie videos.
+        // Direct selected-year movie videos.
         val directVideos = movies.filter {
-            !it.isFolder && it.isVideo && isCurrentYearEntry(it)
+            !it.isFolder && it.isVideo && isTargetYearEntry(it, targetYear)
         }
     
-        // Expand normal current-year folders.
+        // Expand normal selected-year folders.
         val yearFolderEntries = fetchAllChildren(yearFolders, categoryName)
     
         val allPosts = (
@@ -604,18 +609,15 @@ open class BdixDhakaFlix14Provider : MainAPI() {
                 yearFolderEntries
             ).distinctBy { it.url }
     
-        // val groups = groupEntries(allPosts)
-        //     .sortedWith(
-        //         compareBy<List<DirEntry>> { yearRank(groupYear(it)) }
-        //             .thenByDescending { groupDate(it) }
-        //     )
-
         val groups = groupEntries(allPosts)
-            .sortedByDescending { groupDate(it) }        
+            .sortedWith(
+                compareBy<List<DirEntry>> { yearRank(groupYear(it)) }
+                    .thenByDescending { groupDate(it) }
+            )
     
         remoteLog(
             """
-            CURRENT YEAR: $currentYear
+            TARGET YEAR: $targetYear
             TV ENTRIES: ${tvEntries.size}
             COLLECTIONS: ${collections.size}
             COLLECTION MOVIE FOLDERS: ${collectionFolders.size}
@@ -627,7 +629,6 @@ open class BdixDhakaFlix14Provider : MainAPI() {
         )
     
         categoryCache[data] = CachedCategory(groups, now)
-    
         return groups
     }
 
