@@ -158,6 +158,8 @@ private val currentYear: Int = Calendar.getInstance().get(Calendar.YEAR)
 private fun isCurrentYearEntry(entry: DirEntry): Boolean =
     Patterns.yearInName.find(urlDecode(entry.name))?.value == currentYear.toString()
 
+private fun isRecentlyModified(entry: DirEntry): Boolean =
+    entry.date?.startsWith("$currentYear-") == true
 
 private fun groupYear(group: List<DirEntry>): Int {
     group.forEach { entry ->
@@ -543,7 +545,7 @@ open class BdixDhakaFlix14Provider : MainAPI() {
     
         // Full Season Intact - But Yearwise
         val tvEntries = sourced.filter {
-            isTvSeriesUrl(it.url) && isCurrentYearEntry(it)
+            isTvSeriesUrl(it.url) && isRecentlyModified(it)
         }
     
         // Apply current-year filtering only to movie entries.
