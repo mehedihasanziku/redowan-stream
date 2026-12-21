@@ -99,7 +99,7 @@ private object Patterns {
 
     val titleRules: List<Pair<Regex, String>> = listOf(
         Regex("""(?i)\.(mkv|mp4|avi|mov)$""") to "",
-        Regex("""^\d{1,4}(?:[.\-_]\s*|\s+(?![\(\[]?(?:19|20)\d{2}[\)\]]))""") to "",
+        Regex("""^\d{1,4}[.\-_]\s*""") to "",
         Regex("""\s*[\(\[]((?:19|20)\d{2})[\)\]].*$""") to " | Y:$1",
         Regex("""(?i)\b(480p|576p|720p|1080p|1440p|2160p|4k|8k|uhd|hdr10\+?|hdr|dv|dolby[ ._-]?vision)\b.*$""") to "",
         Regex("""(?i)\b(x264|x265|h264|h265|hevc|av1|10bit|8bit|bluray|blu[ ._-]?ray|brrip|bdrip|webrip|web[ ._-]?dl|hdtv|dvdrip)\b.*$""") to "",
